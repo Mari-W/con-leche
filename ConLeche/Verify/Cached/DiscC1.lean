@@ -317,10 +317,71 @@ theorem teleDomAtC_eq (T : Expr) (args : List Expr) (j : Nat) :
   | none => rfl
   | some R => cases R <;> rfl
 
+/-- The walk tries the positions in order, each with the domain `Expr.teleDomAcc` reaches. -/
+theorem headSlotWalk_eq (arg ty : Expr) : ∀ (as acc : List Expr) (e : Expr),
+    headSlotWalk arg ty acc e as =
+      (List.range as.length).any fun j =>
+        decide (as[j]? = some arg ∧ Expr.teleDomAcc acc e (as.take j) = some ty)
+  | as, acc, e => by
+    cases e with
+    | forallE dom b =>
+      cases as with
+      | nil => rw [headSlotWalk.eq_def]; simp
+      | cons a as' =>
+        rw [headSlotWalk.eq_def]
+        dsimp only
+        rw [headSlotWalk_eq arg ty as' (a :: acc) b]
+        simp only [List.length_cons, List.range_succ_eq_map, List.any_cons, List.any_map,
+          Function.comp_def, List.getElem?_cons_zero, List.getElem?_cons_succ, List.take_zero,
+          List.take_succ_cons, Option.some.injEq]
+        rw [Expr.teleDomAcc.eq_def]
+        simp only [Bool.decide_and]
+        congr 1
+        · simp
+        · apply List.any_congr rfl
+          intro j
+          have h : ∀ rest, Expr.teleDomAcc acc (.forallE dom b) (a :: rest) =
+              Expr.teleDomAcc (a :: acc) b rest := fun rest => by rw [Expr.teleDomAcc.eq_def]
+          simp only [h, Bool.decide_and]
+    | bvar i =>
+      cases acc with
+      | nil =>
+        rw [headSlotWalk.eq_def]
+        symm
+        simp only [List.any_eq_false, decide_eq_true_eq, not_and]
+        intro j _ _
+        rw [Expr.teleDomAcc.eq_def]
+        simp
+      | cons a' acc' =>
+        rw [headSlotWalk.eq_def]
+        dsimp only
+        rw [headSlotWalk_eq arg ty as [] _]
+        apply List.any_congr rfl
+        intro j
+        have h : ∀ rest, Expr.teleDomAcc (a' :: acc') (.bvar i) rest =
+            Expr.teleDomAcc [] (Expr.instantiateListS (.bvar i) (a' :: acc') 0) rest :=
+          fun rest => by rw [Expr.teleDomAcc.eq_def]
+        simp only [h]
+    | _ =>
+      rw [headSlotWalk.eq_def]
+      symm
+      simp only [List.any_eq_false, decide_eq_true_eq, not_and]
+      intro j _ _
+      rw [Expr.teleDomAcc.eq_def]
+      simp
+termination_by as acc => (as.length, acc.length)
+decreasing_by
+  all_goals first
+    | (apply Prod.Lex.right; simp +arith +decide)
+    | (apply Prod.Lex.left; simp +arith +decide)
+
 /-- The cached head-slot test is the spec's. -/
 theorem headSlotOptC_eq : headSlotOptC = headSlotOpt := by
   funext hT args arg ty
-  cases hT <;> simp only [headSlotOptC, headSlotOpt, headSlot, teleDomAtC_eq]
+  cases hT with
+  | none => rfl
+  | some T =>
+    simp only [headSlotOptC, headSlotOpt, headSlot, headSlotWalk_eq, ← teleDomAtC_eq, teleDomAtC]
 
 /-- `headTypeOfM` simulates `headTypeOf` (`constTyAtM_spec` at the head). -/
 theorem headTypeOfM_spec :

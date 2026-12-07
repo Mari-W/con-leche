@@ -503,12 +503,35 @@ def headTypeOfM (fe : FEnv) (e : Expr) : CheckCM (Option Expr) :=
 def teleDomAtC (T : Expr) (args : List Expr) (j : Nat) : Option Expr :=
   Expr.teleDomAcc [] T (args.take j)
 
-/-- Twin of `headSlotOpt`.  The argument test compares pointers first (`Expr.decEqPtr`), and a
-head slot's argument is the term's own, so the domain is computed at one position only. -/
+/-- **The head-slot test in one walk** over the head's telescope and the term's arguments, the
+arguments passed kept in the accumulator as in `Expr.teleDomAcc`: at each position the argument
+is compared with `arg` (pointers first, `Expr.decEqPtr`), and only where it is `arg` is the
+domain substituted and compared with `ty`. -/
+def headSlotWalk (arg ty : Expr) : List Expr → Expr → List Expr → Bool
+  | acc, e, as =>
+    match e with
+    | .forallE dom b =>
+      match as with
+      | [] => false
+      | a :: as' =>
+        (decide (a = arg) && decide (Expr.instantiateListS dom acc 0 = ty)) ||
+          headSlotWalk arg ty (a :: acc) b as'
+    | .bvar _ =>
+      match acc with
+      | [] => false
+      | _ :: _ => headSlotWalk arg ty [] (Expr.instantiateListS e acc 0) as
+    | _ => false
+termination_by acc _ as => (as.length, acc.length)
+decreasing_by
+  all_goals first
+    | (apply Prod.Lex.right; simp +arith +decide)
+    | (apply Prod.Lex.left; simp +arith +decide)
+
+/-- Twin of `headSlotOpt`, one walk over the telescope (`headSlotWalk`), where the spec tries
+every position with the residual taken afresh. -/
 def headSlotOptC (hT : Option Expr) (args : List Expr) (arg ty : Expr) : Bool :=
   match hT with
-  | some T =>
-    (List.range args.length).any fun j => decide (args[j]? = some arg ∧ teleDomAtC T args j = some ty)
+  | some T => headSlotWalk arg ty [] T args
   | none => false
 
 /- Every read of the mode below is one of the `CheckMode` functions of
