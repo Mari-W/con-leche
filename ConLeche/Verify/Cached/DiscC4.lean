@@ -492,13 +492,74 @@ theorem ruleArgsSyn_none_of {cv : ConstantVal} {e : Expr} {eqn : Name} {u : Leve
     exact absurd (ruleMatchSyn_appCount l₀ heq).symm hc
   · rfl
 
+/-- The array slots of `ruleBindSynA` are the slot list of `ruleBindSyn`. -/
+theorem ruleBindSynA_eq (n k : Nat) (sl : Array (Option Expr)) (lv : List (Option Level)) (e : Expr) :
+    (ruleBindSynA n k sl lv e).map (fun q => (q.1.toList, q.2)) = ruleBindSyn n k (sl.toList, lv) e := by
+  have hg : sl.getD (n - 1 - k) none = sl.toList.getD (n - 1 - k) none := by
+    unfold Array.getD; split <;> rename_i h <;> simp [h]
+  unfold ruleBindSynA ruleBindSyn ruleSlot?
+  by_cases hk : k < n
+  · simp only [hk, ↓reduceIte]; rw [hg]
+    generalize sl.toList.getD (n - 1 - k) none = x
+    cases x with
+    | none => simp [Array.set!, Array.toList_setIfInBounds]
+    | some e' => by_cases he : e' = e <;> simp [he]
+  · simp only [hk, ↓reduceIte]; rfl
+
+/-- The array-slot match is the specification's match, slot for slot. -/
+theorem ruleMatchSynA_eq (n : Nat) (lps : List Name) (p : Expr) :
+    ∀ (sl : Array (Option Expr)) (lv : List (Option Level)) (e : Expr),
+      (ruleMatchSynA n lps p sl lv e).map (fun q => (q.1.toList, q.2)) =
+        ruleMatchSyn n lps p (sl.toList, lv) e := by
+  induction p with
+  | app g q ihg ihq =>
+    intro sl lv e
+    cases e with
+    | app g' a =>
+      have h := ihg sl lv g'
+      simp only [ruleMatchSynA, ruleMatchSyn]
+      cases hA : ruleMatchSynA n lps g sl lv g' with
+      | none => rw [hA] at h; simp only [Option.map_none] at h; rw [← h]; rfl
+      | some q₁ =>
+        obtain ⟨sl₁, lv₁⟩ := q₁
+        rw [hA] at h; simp only [Option.map_some] at h; rw [← h]
+        dsimp only
+        cases q.bvarIdx? with
+        | some j => exact ruleBindSynA_eq n j sl₁ lv₁ a
+        | none => exact ihq sl₁ lv₁ a
+    | _ => rfl
+  | const c ls =>
+    intro sl lv e
+    cases e with
+    | const c' ls' =>
+      simp only [ruleMatchSynA, ruleMatchSyn]
+      split <;> simp [Option.map_map, Function.comp_def]
+    | _ => rfl
+  | _ => intro sl lv e; cases e <;> rfl
+
 /-- The cached syntactic match is the specification's. -/
 theorem ruleArgsSynC_eq (cv : ConstantVal) (e : Expr) : ruleArgsSynC cv e = ruleArgsSyn cv e := by
   unfold ruleArgsSynC
+  dsimp only
   split
-  · split
-    · rfl
-    · exact (ruleArgsSyn_none_of (by assumption) (by assumption)).symm
+  · rename_i eqn u A l₀ r hT
+    split
+    · unfold ruleArgsSyn
+      simp only [hT]
+      have h := ruleMatchSynA_eq (ruleTele cv.type).1 cv.levelParams l₀
+        (Array.replicate (ruleTele cv.type).1 none) (List.replicate cv.levelParams.length none) e
+      rw [Array.toList_replicate] at h
+      cases hA : ruleMatchSynA (ruleTele cv.type).1 cv.levelParams l₀
+          (Array.replicate (ruleTele cv.type).1 none) (List.replicate cv.levelParams.length none) e with
+      | none => rw [hA] at h; simp only [Option.map_none] at h; rw [← h]
+      | some q => obtain ⟨sl, lv⟩ := q; rw [hA] at h; simp only [Option.map_some] at h; rw [← h]; rfl
+    · rename_i hc
+      unfold ruleArgsSyn
+      simp only [hT]
+      split
+      · rename_i heq
+        exact absurd (ruleMatchSyn_appCount l₀ heq).symm hc
+      · rfl
   · rename_i hne
     unfold ruleArgsSyn
     split

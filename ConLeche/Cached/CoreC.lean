@@ -60,14 +60,49 @@ def appCount : Expr → Nat
   | .app f _ => appCount f + 1
   | _ => 0
 
+/-- Twin of `ruleBindSyn` with the slots in an array, set in place. -/
+def ruleBindSynA (n k : Nat) (sl : Array (Option Expr)) (lv : List (Option Level)) (e : Expr) :
+    Option (Array (Option Expr) × List (Option Level)) :=
+  if k < n then
+    match sl.getD (n - 1 - k) none with
+    | none => some (sl.set! (n - 1 - k) (some e), lv)
+    | some e' => if e' = e then some (sl, lv) else none
+  else none
+
+/-- Twin of `ruleMatchSyn` with the slots in an array (`ruleBindSynA`), so that binding a slot
+does not copy the slot list. -/
+def ruleMatchSynA (n : Nat) (lps : List Name) :
+    Expr → Array (Option Expr) → List (Option Level) → Expr →
+      Option (Array (Option Expr) × List (Option Level))
+  | .app f p, sl, lv, .app f' a =>
+    match ruleMatchSynA n lps f sl lv f' with
+    | none => none
+    | some (sl₁, lv₁) =>
+      match p.bvarIdx? with
+      | some j => ruleBindSynA n j sl₁ lv₁ a
+      | none => ruleMatchSynA n lps p sl₁ lv₁ a
+  | .const c ls, sl, lv, .const c' ls' =>
+    if c = c' then (matchLevels lps lv ls ls').map fun lv => (sl, lv) else none
+  | _, _, _, _ => none
+
 /-- Twin of `ruleArgsSyn`: a spine whose argument count is not the left side's does not match
 (`ruleMatchSyn` walks both spines in step), so it fails before the walk.  The test before
 unfolding tries a marked rule at every prefix of the spine, and only one prefix has the left
-side's arity. -/
+side's arity.  The statement's telescope is read once and the slots live in an array
+(`ruleMatchSynA`). -/
 def ruleArgsSynC (cv : ConstantVal) (e : Expr) : Option (List Expr × List Level) :=
-  match (ruleTele cv.type).2 with
+  let rt := ruleTele cv.type
+  match rt.2 with
   | .app (.app (.app (.const _ [_]) _) l₀) _ =>
-    if appCount e = appCount l₀ then ruleArgsSyn cv e else none
+    if appCount e = appCount l₀ then
+      match ruleMatchSynA rt.1 cv.levelParams l₀ (Array.replicate rt.1 none)
+          (List.replicate cv.levelParams.length none) e with
+      | some (sl, lv) =>
+        match sl.toList.mapM id, ruleLevels cv.levelParams lv l₀ with
+        | some args, some us => some (args, us)
+        | _, _ => none
+      | none => none
+    else none
   | _ => none
 
 /-- **The rule gate after a syntactic match** (`RuleGate` without its subterm conjunct): the
