@@ -867,7 +867,6 @@ theorem keyLit_WScopedC {d : Nat} (env : Env) (kc : Name) {a : Expr} (hw : Expr.
   · exact litToCtorIfNat_WScoped hw
 grind_pattern [conleche_grind] keyLit_WScopedC => Expr.WScoped d a, keyLit (natLitStored env) kc a
 
-/-- One key group's test simulates its specification. -/
 /-- The key argument written back is `List.set` at the key position. -/
 theorem setKeyArg_eq {args : List Expr} {p : Nat} {a : Expr} (h : args[p]? = some a) (x : Expr) :
     setKeyArg args p a x = args.set p x := by
@@ -890,6 +889,7 @@ theorem keySpine_eq {e : Expr} {c : Name} {us : List Level} (h : e.getAppFn = .c
   split
   · rename_i ha; subst ha; rw [← h, Expr.mkAppN_getApp]
   · rfl
+/-- One key group's test simulates its specification. -/
 theorem keyTestC_spec (ih : SSimC mode eager env f) {d : Nat} (key : Option (Nat × Name))
     {args : List Expr} {s₀ : CState} (hs : CSOK mode eager env s₀) (hw : AllWS d args) :
     ⦃fun s => s = s₀⦄ keyTestI mode (mkFEnv env) eager f d key args
