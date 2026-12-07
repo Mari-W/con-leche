@@ -114,11 +114,18 @@ def ruleGateSynB (cv : ConstantVal) (us : List Level) (e : Expr) (eqn : Name) (l
 
 /-- **The left side compared without its instance**: `e` against `p` with `vs` substituted for
 `p`'s loose bound variables, as `e.levelFormEq (instantiateListS p vs 0)` (`levelFormEqInst_eq`).
-Applications and constants of the left side are compared node by node, and only a leaf of another
-kind is substituted, so a comparison builds no instance of the left side. -/
+Applications and constants of the left side are compared node by node, a variable with the closed
+argument it stands for, and only a leaf of another kind is substituted, so a comparison builds no
+instance of the left side. -/
 def levelFormEqInst (vs : List Expr) : Expr → Expr → Bool
   | .app f a, .app pf pa => levelFormEqInst vs f pf && levelFormEqInst vs a pa
   | .const c ls, .const c' ls' => decide (c = c') && Level.formsEq ls ls'
+  | e, .bvar k =>
+    match vs[k]? with
+    | some v =>
+      if v.bvarB = 0 then e.levelFormEq v
+      else e.levelFormEq (Expr.instantiateListS (.bvar k) vs 0)
+    | none => e.levelFormEq (Expr.instantiateListS (.bvar k) vs 0)
   | e, p => e.levelFormEq (Expr.instantiateListS p vs 0)
 
 /-- **The right side after the gate** (`rewriteFireSynI`): the statement's residual at the

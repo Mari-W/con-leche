@@ -701,6 +701,13 @@ theorem instantiateListS_const (c : Name) (ls : List Level) (vs : List Expr) :
     Expr.instantiateListS (.const c ls) vs 0 = .const c ls := by
   rw [instantiateListS_spec, Expr.instantiateList]
 
+theorem instantiateListS_bvar_closed {vs : List Expr} {k : Nat} {v : Expr} (hv : vs[k]? = some v)
+    (h0 : v.bvarB = 0) : Expr.instantiateListS (.bvar k) vs 0 = v := by
+  rw [instantiateListS_spec, Expr.instantiateList]
+  obtain ⟨hk, rfl⟩ := List.getElem?_eq_some_iff.1 hv
+  simp only [Nat.not_lt_zero, ↓reduceIte, Nat.sub_zero, hk, ↓reduceDIte]
+  exact instantiateList_of_bvarB (by omega) _
+
 /-- The left side compared without its instance is the comparison with its instance. -/
 theorem levelFormEqInst_eq (vs : List Expr) (e p : Expr) :
     levelFormEqInst vs e p = e.levelFormEq (Expr.instantiateListS p vs 0) := by
@@ -720,6 +727,9 @@ theorem levelFormEqInst_eq (vs : List Expr) (e p : Expr) :
     cases e with
     | const c ls => rw [levelFormEqInst, instantiateListS_const]; rfl
     | _ => simp only [levelFormEqInst]
+  | bvar k =>
+    cases e <;> simp only [levelFormEqInst] <;> split <;> (try split) <;>
+      simp_all [instantiateListS_bvar_closed]
   | _ => cases e <;> simp only [levelFormEqInst]
 
 /-- `ruleRhsSynAcc` is the residual's `Eq` spine behind `ruleGateSynB`. -/
