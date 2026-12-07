@@ -564,6 +564,21 @@ newest first, each theorem stored here. -/
 def rulesFor (fe : FEnv) (c : Name) : List Name :=
   (fe.base.rls.getD c []).filter fun t => (fe.find? t).isSome
 
+/-- **Does no rule in force have the head `c`** (`(fe.rulesFor c).isEmpty`). -/
+def noRulesFor (fe : FEnv) (c : Name) : Bool :=
+  (fe.rulesFor c).isEmpty
+
+/-- `noRulesFor` as it runs: one pass over the registered rules that stops at the first stored
+theorem, without building the filtered list. -/
+def noRulesForFast (fe : FEnv) (c : Name) : Bool :=
+  (fe.base.rls.getD c []).all fun t => !(fe.find? t).isSome
+
+@[csimp] theorem noRulesFor_eq_fast : @noRulesFor = @noRulesForFast := by
+  funext fe c
+  simp only [noRulesFor, noRulesForFast, rulesFor]
+  rw [Bool.eq_iff_iff, List.isEmpty_iff, List.filter_eq_nil_iff, List.all_eq_true]
+  simp
+
 /-- **Where the family named `n` has its telescope read** (`Env.famBelow` through the index). -/
 def famBelow (fe : FEnv) (n : Name) : Option FEnv :=
   match fe.find? n with

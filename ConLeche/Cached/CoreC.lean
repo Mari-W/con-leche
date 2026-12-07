@@ -355,7 +355,7 @@ as official's non-let `FVar`. -/
 a constant, or a constant with no rule in the table.  A constant or a spine head that has rules
 is no easy case and no stuck head for the cached loop. -/
 @[inline] def noRulesC (fe : FEnv) : Expr → Bool
-  | .const c _ => (fe.rulesFor c).isEmpty
+  | .const c _ => fe.noRulesFor c
   | _ => true
 
 /-- **A `whnfCore` memo key**: a term of an arm official `whnf_core`
@@ -561,6 +561,17 @@ decreasing_by
   all_goals first
     | (apply Prod.Lex.right; simp +arith +decide)
     | (apply Prod.Lex.left; simp +arith +decide)
+
+/-- **A key argument written back** (`keyTest`'s `args.set p a₁`, where `a` is `args[p]`): the
+list itself where the key test left the argument as it was, so that a key already in
+constructor form costs no copy of the spine. -/
+@[inline] def setKeyArg (args : List Expr) (p : Nat) (a a₁ : Expr) : List Expr :=
+  if a₁ = a then args else args.set p a₁
+
+/-- **The spine with its key arguments reduced** (`preFire`'s `mkAppN (.const c us) args'`, where
+`e`'s head is `.const c us`): `e` itself where no key argument changed. -/
+@[inline] def keySpine (c : Name) (us : List Level) (e : Expr) (args' : List Expr) : Expr :=
+  if args' = e.getAppArgs then e else Expr.mkAppN (.const c us) args'
 
 /-- Twin of `headSlotOpt`, one walk over the telescope (`headSlotWalk`), where the spec tries
 every position with the residual taken afresh. -/
@@ -1447,12 +1458,12 @@ def keyTestI (eager : Bool) (lv : Nat) (depth : Nat) (key : Option (Nat × Name)
     | none => pure (false, args)
     | some a =>
       let a₁ := keyLit fe.natLit kc a
-      if headIs kc a₁ then pure (true, args.set p a₁)
+      if headIs kc a₁ then pure (true, setKeyArg args p a a₁)
       else if isCtorConst fe.find? kc && !ctorForm fe.find? a₁ then do
         let w ← whnfI eager lv depth a₁
         let a₂ := keyLit fe.natLit kc w
-        pure (headIs kc a₂, args.set p a₂)
-      else pure (false, args.set p a₁)
+        pure (headIs kc a₂, setKeyArg args p a a₂)
+      else pure (false, setKeyArg args p a a₁)
 termination_by (lv, 28, 0, 0)
 
 /-- Twin of `keyScan`. -/
@@ -1527,7 +1538,7 @@ def preFireI (eager : Bool) (lv : Nat) (depth : Nat) (e : Expr) : CheckCM (Optio
       | [] => pure none
       | _ => do
         let (cs, args') ← keyScanI eager lv depth ks (Expr.getAppArgs e)
-        match ← preRulesI eager lv depth e (Expr.mkAppN (.const c us) args')
+        match ← preRulesI eager lv depth e (keySpine c us e args')
             (tks.filterMap fun (t, k) => if cs.contains k then some t else none) with
         | some (t, e₂) => do
           tickRuleI t

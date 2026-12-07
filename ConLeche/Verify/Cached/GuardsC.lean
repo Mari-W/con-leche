@@ -870,7 +870,7 @@ theorem noteOriginC_spec {env : Env} {o : Option Expr} {e : Expr} :
       | _ => rfl
     · simp only [hr, Bool.false_eq_true, ↓reduceIte]
       cases Expr.getAppFn e with
-      | const c us => simp only [mkFEnv_rulesFor, unfoldableHeadC_spec]
+      | const c us => simp only [FEnv.noRulesFor, mkFEnv_rulesFor, unfoldableHeadC_spec]
       | _ => rfl
 
 /-- **The `And`-rescue gate through the index is the spec's gate**:

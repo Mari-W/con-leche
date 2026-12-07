@@ -65,7 +65,7 @@ theorem rewriteStep_noRules {m : Type → Type} [Monad m] [MonadExceptOf CheckEr
   rw [hx]
   cases h with
   | const c us =>
-    simp only [noRulesC, mkFEnv_rulesFor, List.isEmpty_iff] at hn
+    simp only [noRulesC, FEnv.noRulesFor, mkFEnv_rulesFor, List.isEmpty_iff] at hn
     show (if (!stuck && unfoldableHead env x) = true then pure none
       else rewriteRules r env d x (env.rulesFor c)) = _
     rw [hn]
@@ -868,6 +868,28 @@ theorem keyLit_WScopedC {d : Nat} (env : Env) (kc : Name) {a : Expr} (hw : Expr.
 grind_pattern [conleche_grind] keyLit_WScopedC => Expr.WScoped d a, keyLit (natLitStored env) kc a
 
 /-- One key group's test simulates its specification. -/
+/-- The key argument written back is `List.set` at the key position. -/
+theorem setKeyArg_eq {args : List Expr} {p : Nat} {a : Expr} (h : args[p]? = some a) (x : Expr) :
+    setKeyArg args p a x = args.set p x := by
+  unfold setKeyArg
+  split
+  · rename_i hx
+    subst hx
+    apply List.ext_getElem?
+    intro i
+    rw [List.getElem?_set]
+    split
+    · rename_i hi; subst hi; obtain ⟨hp, hx⟩ := List.getElem?_eq_some_iff.mp h; simp [hp, hx]
+    · rfl
+  · rfl
+
+/-- The spine with its key arguments reduced is `mkAppN` of the head and the arguments. -/
+theorem keySpine_eq {e : Expr} {c : Name} {us : List Level} (h : e.getAppFn = .const c us)
+    (args' : List Expr) : keySpine c us e args' = Expr.mkAppN (.const c us) args' := by
+  unfold keySpine
+  split
+  · rename_i ha; subst ha; rw [← h, Expr.mkAppN_getApp]
+  · rfl
 theorem keyTestC_spec (ih : SSimC mode eager env f) {d : Nat} (key : Option (Nat × Name))
     {args : List Expr} {s₀ : CState} (hs : CSOK mode eager env s₀) (hw : AllWS d args) :
     ⦃fun s => s = s₀⦄ keyTestI mode (mkFEnv env) eager f d key args
@@ -885,6 +907,7 @@ theorem keyTestC_spec (ih : SSimC mode eager env f) {d : Nat} (key : Option (Nat
     | some a =>
       have hwa : Expr.WScoped d a := hw a (List.mem_of_getElem? ha)
       dsimp only
+      simp only [setKeyArg_eq ha]
       sym only [conleche_grind] => vcgen [ih.whnf_spec] <;> finish
 
 /-- The key groups' tests simulate their specification. -/
@@ -976,8 +999,9 @@ theorem preFireC_spec (ih : SSimC mode eager env f) (henv : EnvWF env) {d : Nat}
   unfold preFireI preFire
   rw [unfoldableHeadC_spec]
   have hargs : AllWS d e.getAppArgs := allWS_getAppArgs hw
-  cases e.getAppFn with
+  cases hf : e.getAppFn with
   | const c us =>
+    simp only [keySpine_eq hf]
     by_cases hu : unfoldableHead env e = true
     · simp only [hu, ↓reduceIte]
       cases hpr : preRulesFor env.rulesFor c with
