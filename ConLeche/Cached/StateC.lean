@@ -82,7 +82,7 @@ def noteOriginC (fe : FEnv) (o : Option Expr) (e : Expr) : Option Expr :=
   | none =>
     if fe.base.rls.isEmpty then none else
     match Expr.getAppFn e with
-    | .const c _ .. => if !(fe.rulesFor c).isEmpty && unfoldableHeadC fe e then some e else none
+    | .const c _ .. => if !fe.noRulesFor c && unfoldableHeadC fe e then some e else none
     | _ => none
 
 /-- The cached `sameConstHeads`. -/

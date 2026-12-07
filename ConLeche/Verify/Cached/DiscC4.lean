@@ -65,7 +65,7 @@ theorem rewriteStep_noRules {m : Type → Type} [Monad m] [MonadExceptOf CheckEr
   rw [hx]
   cases h with
   | const c us =>
-    simp only [noRulesC, mkFEnv_rulesFor, List.isEmpty_iff] at hn
+    simp only [noRulesC, FEnv.noRulesFor, mkFEnv_rulesFor, List.isEmpty_iff] at hn
     show (if (!stuck && unfoldableHead env x) = true then pure none
       else rewriteRules r env d x (env.rulesFor c)) = _
     rw [hn]
@@ -492,13 +492,74 @@ theorem ruleArgsSyn_none_of {cv : ConstantVal} {e : Expr} {eqn : Name} {u : Leve
     exact absurd (ruleMatchSyn_appCount l₀ heq).symm hc
   · rfl
 
+/-- The array slots of `ruleBindSynA` are the slot list of `ruleBindSyn`. -/
+theorem ruleBindSynA_eq (n k : Nat) (sl : Array (Option Expr)) (lv : List (Option Level)) (e : Expr) :
+    (ruleBindSynA n k sl lv e).map (fun q => (q.1.toList, q.2)) = ruleBindSyn n k (sl.toList, lv) e := by
+  have hg : sl.getD (n - 1 - k) none = sl.toList.getD (n - 1 - k) none := by
+    unfold Array.getD; split <;> rename_i h <;> simp [h]
+  unfold ruleBindSynA ruleBindSyn ruleSlot?
+  by_cases hk : k < n
+  · simp only [hk, ↓reduceIte]; rw [hg]
+    generalize sl.toList.getD (n - 1 - k) none = x
+    cases x with
+    | none => simp [Array.set!, Array.toList_setIfInBounds]
+    | some e' => by_cases he : e' = e <;> simp [he]
+  · simp only [hk, ↓reduceIte]; rfl
+
+/-- The array-slot match is the specification's match, slot for slot. -/
+theorem ruleMatchSynA_eq (n : Nat) (lps : List Name) (p : Expr) :
+    ∀ (sl : Array (Option Expr)) (lv : List (Option Level)) (e : Expr),
+      (ruleMatchSynA n lps p sl lv e).map (fun q => (q.1.toList, q.2)) =
+        ruleMatchSyn n lps p (sl.toList, lv) e := by
+  induction p with
+  | app g q ihg ihq =>
+    intro sl lv e
+    cases e with
+    | app g' a =>
+      have h := ihg sl lv g'
+      simp only [ruleMatchSynA, ruleMatchSyn]
+      cases hA : ruleMatchSynA n lps g sl lv g' with
+      | none => rw [hA] at h; simp only [Option.map_none] at h; rw [← h]; rfl
+      | some q₁ =>
+        obtain ⟨sl₁, lv₁⟩ := q₁
+        rw [hA] at h; simp only [Option.map_some] at h; rw [← h]
+        dsimp only
+        cases q.bvarIdx? with
+        | some j => exact ruleBindSynA_eq n j sl₁ lv₁ a
+        | none => exact ihq sl₁ lv₁ a
+    | _ => rfl
+  | const c ls =>
+    intro sl lv e
+    cases e with
+    | const c' ls' =>
+      simp only [ruleMatchSynA, ruleMatchSyn]
+      split <;> simp [Option.map_map, Function.comp_def]
+    | _ => rfl
+  | _ => intro sl lv e; cases e <;> rfl
+
 /-- The cached syntactic match is the specification's. -/
 theorem ruleArgsSynC_eq (cv : ConstantVal) (e : Expr) : ruleArgsSynC cv e = ruleArgsSyn cv e := by
   unfold ruleArgsSynC
+  dsimp only
   split
-  · split
-    · rfl
-    · exact (ruleArgsSyn_none_of (by assumption) (by assumption)).symm
+  · rename_i eqn u A l₀ r hT
+    split
+    · unfold ruleArgsSyn
+      simp only [hT]
+      have h := ruleMatchSynA_eq (ruleTele cv.type).1 cv.levelParams l₀
+        (Array.replicate (ruleTele cv.type).1 none) (List.replicate cv.levelParams.length none) e
+      rw [Array.toList_replicate] at h
+      cases hA : ruleMatchSynA (ruleTele cv.type).1 cv.levelParams l₀
+          (Array.replicate (ruleTele cv.type).1 none) (List.replicate cv.levelParams.length none) e with
+      | none => rw [hA] at h; simp only [Option.map_none] at h; rw [← h]
+      | some q => obtain ⟨sl, lv⟩ := q; rw [hA] at h; simp only [Option.map_some] at h; rw [← h]; rfl
+    · rename_i hc
+      unfold ruleArgsSyn
+      simp only [hT]
+      split
+      · rename_i heq
+        exact absurd (ruleMatchSyn_appCount l₀ heq).symm hc
+      · rfl
   · rename_i hne
     unfold ruleArgsSyn
     split
@@ -806,6 +867,28 @@ theorem keyLit_WScopedC {d : Nat} (env : Env) (kc : Name) {a : Expr} (hw : Expr.
   · exact litToCtorIfNat_WScoped hw
 grind_pattern [conleche_grind] keyLit_WScopedC => Expr.WScoped d a, keyLit (natLitStored env) kc a
 
+/-- The key argument written back is `List.set` at the key position. -/
+theorem setKeyArg_eq {args : List Expr} {p : Nat} {a : Expr} (h : args[p]? = some a) (x : Expr) :
+    setKeyArg args p a x = args.set p x := by
+  unfold setKeyArg
+  split
+  · rename_i hx
+    subst hx
+    apply List.ext_getElem?
+    intro i
+    rw [List.getElem?_set]
+    split
+    · rename_i hi; subst hi; obtain ⟨hp, hx⟩ := List.getElem?_eq_some_iff.mp h; simp [hp, hx]
+    · rfl
+  · rfl
+
+/-- The spine with its key arguments reduced is `mkAppN` of the head and the arguments. -/
+theorem keySpine_eq {e : Expr} {c : Name} {us : List Level} (h : e.getAppFn = .const c us)
+    (args' : List Expr) : keySpine c us e args' = Expr.mkAppN (.const c us) args' := by
+  unfold keySpine
+  split
+  · rename_i ha; subst ha; rw [← h, Expr.mkAppN_getApp]
+  · rfl
 /-- One key group's test simulates its specification. -/
 theorem keyTestC_spec (ih : SSimC mode eager env f) {d : Nat} (key : Option (Nat × Name))
     {args : List Expr} {s₀ : CState} (hs : CSOK mode eager env s₀) (hw : AllWS d args) :
@@ -824,6 +907,7 @@ theorem keyTestC_spec (ih : SSimC mode eager env f) {d : Nat} (key : Option (Nat
     | some a =>
       have hwa : Expr.WScoped d a := hw a (List.mem_of_getElem? ha)
       dsimp only
+      simp only [setKeyArg_eq ha]
       sym only [conleche_grind] => vcgen [ih.whnf_spec] <;> finish
 
 /-- The key groups' tests simulate their specification. -/
@@ -915,8 +999,9 @@ theorem preFireC_spec (ih : SSimC mode eager env f) (henv : EnvWF env) {d : Nat}
   unfold preFireI preFire
   rw [unfoldableHeadC_spec]
   have hargs : AllWS d e.getAppArgs := allWS_getAppArgs hw
-  cases e.getAppFn with
+  cases hf : e.getAppFn with
   | const c us =>
+    simp only [keySpine_eq hf]
     by_cases hu : unfoldableHead env e = true
     · simp only [hu, ↓reduceIte]
       cases hpr : preRulesFor env.rulesFor c with

@@ -682,7 +682,7 @@ theorem preFireI_congr (hfe : fe₁.find? = fe₂.find?) (hru : fe₁.rulesFor =
 
 /-- A head without rules reads the rule map. -/
 theorem noRulesC_congr (hru : fe₁.rulesFor = fe₂.rulesFor) : noRulesC fe₁ = noRulesC fe₂ := by
-  funext e; cases e <;> simp only [noRulesC, hru]
+  funext e; cases e <;> simp only [noRulesC, FEnv.noRulesFor, hru]
 
 /-- `whnfStuckRuleI` reads `fe` through `find?` and the rule map. -/
 theorem whnfStuckRuleI_congr (hfe : fe₁.find? = fe₂.find?) (hru : fe₁.rulesFor = fe₂.rulesFor)

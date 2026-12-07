@@ -116644,3 +116644,56 @@ replaced (profile: `instLevelParamsXP`, `instantiateListSX`, `forallE` allocatio
 the domain-only substitution (`c7cdf44f5`) it takes 15691.2 G (−1.3% against gate-walk). The run
 without rules is unchanged. The certificates were a smaller part of con-leche's cost than of the C++
 kernel's, because con-leche's inference and comparison hit their memos.
+
+## The cost of a firing, attributed (2026-12-07, firing-cost)
+
+**Every attempt before unfolding fires, so the gap is cost per firing.** On the ClusterAlgebras
+module `TypeE.CertificateData.E8Rel3` with `rules-max.txt` (the export of the 2026-11-22 record,
+`--jobs=1`) a binary with trace markers counts 8 170 420 firings, 8 449 syntactic matches that
+fail and 12 234 tests before unfolding that fire no rule. The C++ kernel fires 8 141 824 rules on
+the same module. At gate-walk `3287351b8` (desktop, AMD) the run with rules takes 535.8 G
+instructions and the same export with its 18 `rewrite` lines removed takes 292.6 G, so a firing
+costs 29.8 K instructions on top of the reductions it replaces.
+
+A profile with frame pointers (`moreLeancArgs := #["-fno-omit-frame-pointer"]`, not committed)
+splits the run with rules by the outermost firing frame. The certificate loop
+(`ruleCertsIAux`) holds 22.8% of the samples, and inside it the inference and the comparison take
+2.6%. The rest is the head-slot test (`headSlotOptC` with `List.range`, `args[j]?` from the front,
+`args.take j` and a fresh residual at every position, 7.4%) and allocation. The syntactic match
+holds 14.7% (`ruleArgsSyn`, mostly `List.set` on the slot list and the copies it makes), the firing
+without its certificates 12.0% (the residual of the statement at the arguments 3.7%, the head type
+1.5%, the gate 1.4%), and the key reduction with everything below it 35.1%. A binary that skips
+every certificate (unsound, measurement only) takes 407.4 G against 546.8 G for the same build
+with them, so the certificates and the head-slot test cost 139.4 G, a quarter of the run with
+rules.
+
+The cached twins change in three places. The spec checker and the model are unchanged.
+
+- The head-slot test is one walk over the head's telescope and the term's arguments
+  (`headSlotWalk`, `Cached/CoreC.lean`), with the passed arguments in the accumulator as in
+  `Expr.teleDomAcc`. It compares each argument with the slot's (pointers first) and substitutes a
+  domain only where they are equal. `headSlotWalk_eq` (`Verify/Cached/DiscC1.lean`) equates it with
+  the position-wise test, so `headSlotOptC_eq` keeps its statement. 535.8 G to 470.3 G.
+- The syntactic match keeps its slots in an array that `set!` updates in place (`ruleMatchSynA`,
+  `ruleBindSynA`) and reads the statement's telescope once per attempt (`ruleArgsSynC`).
+  `ruleMatchSynA_eq` (`DiscC4`) relates it to `ruleMatchSyn` slot for slot, and `ruleArgsSynC_eq`
+  keeps its statement. 470.3 G to 442.7 G.
+- The test before unfolding asks whether a head has rules without building the filtered list
+  (`FEnv.noRulesFor`, computed by `noRulesForFast` through `@[csimp]`), writes a key argument back
+  only where the key test changed it (`setKeyArg`) and rebuilds the spine only where a key argument
+  changed (`keySpine`). `setKeyArg_eq` and `keySpine_eq` turn both into the spec's `List.set` and
+  `mkAppN`. 442.7 G to 425.8 G.
+
+The run with rules goes from 535.8 G to 425.8 G (−20.5%), 1.83 to 1.46 times the stripped run, and
+a firing from 29.8 K to 16.3 K extra instructions. The stripped run stays at 292.2 G against 292.6 G.
+Two more changes measured no gain and were dropped: skipping the array copy of `instantiateListS`
+for a closed term, and reusing the argument list in `keySpine` (425.8 G against 426.3 G).
+
+A flat profile of the final binary against the stripped run shows 84 G cycles more. The
+allocator takes about a third of them, the substitution of the residual and the binder domains 11.8 G (62% of it
+the residual `piResidualAcc`, which instantiates the left side and `A` although the firing needs
+only the right side and the gate's comparison), the head-slot walk with its equality tests 12 G,
+the match 15 G and the key test 8 G. A larger cut needs either a model change that drops the
+certificate at nested positions (the arguments of a constructor application at a head position,
+by the same inversion as `CertsR.head` one level down) or a gate that compares the left side with
+the term without instantiating it.

@@ -60,14 +60,49 @@ def appCount : Expr → Nat
   | .app f _ => appCount f + 1
   | _ => 0
 
+/-- Twin of `ruleBindSyn` with the slots in an array, set in place. -/
+def ruleBindSynA (n k : Nat) (sl : Array (Option Expr)) (lv : List (Option Level)) (e : Expr) :
+    Option (Array (Option Expr) × List (Option Level)) :=
+  if k < n then
+    match sl.getD (n - 1 - k) none with
+    | none => some (sl.set! (n - 1 - k) (some e), lv)
+    | some e' => if e' = e then some (sl, lv) else none
+  else none
+
+/-- Twin of `ruleMatchSyn` with the slots in an array (`ruleBindSynA`), so that binding a slot
+does not copy the slot list. -/
+def ruleMatchSynA (n : Nat) (lps : List Name) :
+    Expr → Array (Option Expr) → List (Option Level) → Expr →
+      Option (Array (Option Expr) × List (Option Level))
+  | .app f p, sl, lv, .app f' a =>
+    match ruleMatchSynA n lps f sl lv f' with
+    | none => none
+    | some (sl₁, lv₁) =>
+      match p.bvarIdx? with
+      | some j => ruleBindSynA n j sl₁ lv₁ a
+      | none => ruleMatchSynA n lps p sl₁ lv₁ a
+  | .const c ls, sl, lv, .const c' ls' =>
+    if c = c' then (matchLevels lps lv ls ls').map fun lv => (sl, lv) else none
+  | _, _, _, _ => none
+
 /-- Twin of `ruleArgsSyn`: a spine whose argument count is not the left side's does not match
 (`ruleMatchSyn` walks both spines in step), so it fails before the walk.  The test before
 unfolding tries a marked rule at every prefix of the spine, and only one prefix has the left
-side's arity. -/
+side's arity.  The statement's telescope is read once and the slots live in an array
+(`ruleMatchSynA`). -/
 def ruleArgsSynC (cv : ConstantVal) (e : Expr) : Option (List Expr × List Level) :=
-  match (ruleTele cv.type).2 with
+  let rt := ruleTele cv.type
+  match rt.2 with
   | .app (.app (.app (.const _ [_]) _) l₀) _ =>
-    if appCount e = appCount l₀ then ruleArgsSyn cv e else none
+    if appCount e = appCount l₀ then
+      match ruleMatchSynA rt.1 cv.levelParams l₀ (Array.replicate rt.1 none)
+          (List.replicate cv.levelParams.length none) e with
+      | some (sl, lv) =>
+        match sl.toList.mapM id, ruleLevels cv.levelParams lv l₀ with
+        | some args, some us => some (args, us)
+        | _, _ => none
+      | none => none
+    else none
   | _ => none
 
 /-- **The rule gate after a syntactic match** (`RuleGate` without its subterm conjunct): the
@@ -320,7 +355,7 @@ as official's non-let `FVar`. -/
 a constant, or a constant with no rule in the table.  A constant or a spine head that has rules
 is no easy case and no stuck head for the cached loop. -/
 @[inline] def noRulesC (fe : FEnv) : Expr → Bool
-  | .const c _ => (fe.rulesFor c).isEmpty
+  | .const c _ => fe.noRulesFor c
   | _ => true
 
 /-- **A `whnfCore` memo key**: a term of an arm official `whnf_core`
@@ -503,12 +538,46 @@ def headTypeOfM (fe : FEnv) (e : Expr) : CheckCM (Option Expr) :=
 def teleDomAtC (T : Expr) (args : List Expr) (j : Nat) : Option Expr :=
   Expr.teleDomAcc [] T (args.take j)
 
-/-- Twin of `headSlotOpt`.  The argument test compares pointers first (`Expr.decEqPtr`), and a
-head slot's argument is the term's own, so the domain is computed at one position only. -/
+/-- **The head-slot test in one walk** over the head's telescope and the term's arguments, the
+arguments passed kept in the accumulator as in `Expr.teleDomAcc`: at each position the argument
+is compared with `arg` (pointers first, `Expr.decEqPtr`), and only where it is `arg` is the
+domain substituted and compared with `ty`. -/
+def headSlotWalk (arg ty : Expr) : List Expr → Expr → List Expr → Bool
+  | acc, e, as =>
+    match e with
+    | .forallE dom b =>
+      match as with
+      | [] => false
+      | a :: as' =>
+        (decide (a = arg) && decide (Expr.instantiateListS dom acc 0 = ty)) ||
+          headSlotWalk arg ty (a :: acc) b as'
+    | .bvar _ =>
+      match acc with
+      | [] => false
+      | _ :: _ => headSlotWalk arg ty [] (Expr.instantiateListS e acc 0) as
+    | _ => false
+termination_by acc _ as => (as.length, acc.length)
+decreasing_by
+  all_goals first
+    | (apply Prod.Lex.right; simp +arith +decide)
+    | (apply Prod.Lex.left; simp +arith +decide)
+
+/-- **A key argument written back** (`keyTest`'s `args.set p a₁`, where `a` is `args[p]`): the
+list itself where the key test left the argument as it was, so that a key already in
+constructor form costs no copy of the spine. -/
+@[inline] def setKeyArg (args : List Expr) (p : Nat) (a a₁ : Expr) : List Expr :=
+  if a₁ = a then args else args.set p a₁
+
+/-- **The spine with its key arguments reduced** (`preFire`'s `mkAppN (.const c us) args'`, where
+`e`'s head is `.const c us`): `e` itself where no key argument changed. -/
+@[inline] def keySpine (c : Name) (us : List Level) (e : Expr) (args' : List Expr) : Expr :=
+  if args' = e.getAppArgs then e else Expr.mkAppN (.const c us) args'
+
+/-- Twin of `headSlotOpt`, one walk over the telescope (`headSlotWalk`), where the spec tries
+every position with the residual taken afresh. -/
 def headSlotOptC (hT : Option Expr) (args : List Expr) (arg ty : Expr) : Bool :=
   match hT with
-  | some T =>
-    (List.range args.length).any fun j => decide (args[j]? = some arg ∧ teleDomAtC T args j = some ty)
+  | some T => headSlotWalk arg ty [] T args
   | none => false
 
 /- Every read of the mode below is one of the `CheckMode` functions of
@@ -1389,12 +1458,12 @@ def keyTestI (eager : Bool) (lv : Nat) (depth : Nat) (key : Option (Nat × Name)
     | none => pure (false, args)
     | some a =>
       let a₁ := keyLit fe.natLit kc a
-      if headIs kc a₁ then pure (true, args.set p a₁)
+      if headIs kc a₁ then pure (true, setKeyArg args p a a₁)
       else if isCtorConst fe.find? kc && !ctorForm fe.find? a₁ then do
         let w ← whnfI eager lv depth a₁
         let a₂ := keyLit fe.natLit kc w
-        pure (headIs kc a₂, args.set p a₂)
-      else pure (false, args.set p a₁)
+        pure (headIs kc a₂, setKeyArg args p a a₂)
+      else pure (false, setKeyArg args p a a₁)
 termination_by (lv, 28, 0, 0)
 
 /-- Twin of `keyScan`. -/
@@ -1469,7 +1538,7 @@ def preFireI (eager : Bool) (lv : Nat) (depth : Nat) (e : Expr) : CheckCM (Optio
       | [] => pure none
       | _ => do
         let (cs, args') ← keyScanI eager lv depth ks (Expr.getAppArgs e)
-        match ← preRulesI eager lv depth e (Expr.mkAppN (.const c us) args')
+        match ← preRulesI eager lv depth e (keySpine c us e args')
             (tks.filterMap fun (t, k) => if cs.contains k then some t else none) with
         | some (t, e₂) => do
           tickRuleI t
