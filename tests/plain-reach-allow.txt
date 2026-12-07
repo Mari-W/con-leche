@@ -327,7 +327,8 @@ ConLeche.mkIdxGo
 
 # User rewrite rules (Kernel/Core, Kernel/CoreDefs, Kernel/FEnv), run by the cached rule step as
 # they are. The index's rules of a head are one hash lookup and a filter over that head's few
-# rules. The cached matcher (`ruleMatchI`) walks the rule's left side once against the term, its
+# rules, and whether a head has any (`noRulesForFast`, the `@[csimp]` form of `noRulesFor`) is
+# the same lookup and a pass that stops at the first stored theorem. The cached matcher (`ruleMatchI`) walks the rule's left side once against the term, its
 # slots indexed by the rule's binder count; a variable position (`ruleSlot?`, `Expr.bvarIdx?`) is
 # one slot read or write. The firing's gate looks for each argument in the term's application tree
 # (`memAppUpTo` to depth 6, then `memAppAll`) and stops at the first hit, beside the certificate
@@ -336,6 +337,7 @@ ConLeche.mkIdxGo
 # per-declaration budget and its error.
 ConLeche.Expr.bvarIdx?
 ConLeche.Expr.isConstB
+ConLeche.FEnv.noRulesForFast
 ConLeche.FEnv.rulesFor
 ConLeche.eqSpine?
 ConLeche.instDecidableMemAppSubterms
@@ -359,10 +361,8 @@ ConLeche.ruleTele
 # and head and kept in the state (`preKeysM`). The active-table entries under `preHeadName` and
 # `preKeyName` (`preEntries`) are built once per rule set, never per term. The key test reads one
 # argument: `keyLit` turns a literal into a constructor, `headIs`, `ctorForm`, `litB`,
-# `ctorHeadB` and `isCtorConst` are a head read and one lookup. The syntactic match
-# (`ruleMatchSyn`, `ruleArgsSyn`, `ruleBindSyn`) walks the rule's left side once against the term
-# with no reduction, so there is nothing to cache; it runs only at the prefix of the spine whose
-# argument count is the left side's (`ruleArgsSynC`). The lazy step compares two heads
+# `ctorHeadB` and `isCtorConst` are a head read and one lookup. The syntactic match has a cached
+# twin (`ruleArgsSynC`, `ruleMatchSynA`), which keeps the slots in an array. The lazy step compares two heads
 # (`sameHeadName`) and drops an origin by one comparison (`dropOrigin`). The bound on nested
 # rules-last restarts is a constant (`ruleNestBudget`).
 ConLeche.constArgPositions
@@ -377,11 +377,8 @@ ConLeche.preEntries
 ConLeche.preHeadName
 ConLeche.preKeyName
 ConLeche.preRulesFor
-ConLeche.ruleArgsSyn
-ConLeche.ruleBindSyn
 ConLeche.ruleKey
 ConLeche.ruleLhs?
-ConLeche.ruleMatchSyn
 ConLeche.ruleNestBudget
 ConLeche.sameHeadName
 
