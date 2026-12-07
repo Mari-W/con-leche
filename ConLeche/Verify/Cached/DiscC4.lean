@@ -685,6 +685,87 @@ theorem ruleArgsSyn_sub {cv : ConstantVal} {e : Expr} {args : List Expr} {us : L
     · exact nomatch h
   · exact nomatch h
 
+theorem formsEq_self : ∀ ls : List Level, Level.formsEq ls ls = true
+  | [] => rfl
+  | l :: ls => by simp [Level.formsEq, formsEq_self ls]
+
+theorem levelFormEq_self (e : Expr) : e.levelFormEq e = true := by
+  cases e <;> simp [Expr.levelFormEq, formsEq_self]
+
+theorem instantiateListS_app (f a : Expr) (vs : List Expr) :
+    Expr.instantiateListS (.app f a) vs 0
+      = .app (Expr.instantiateListS f vs 0) (Expr.instantiateListS a vs 0) := by
+  rw [instantiateListS_spec, instantiateListS_spec, instantiateListS_spec, Expr.instantiateList]
+
+theorem instantiateListS_const (c : Name) (ls : List Level) (vs : List Expr) :
+    Expr.instantiateListS (.const c ls) vs 0 = .const c ls := by
+  rw [instantiateListS_spec, Expr.instantiateList]
+
+/-- The left side compared without its instance is the comparison with its instance. -/
+theorem levelFormEqInst_eq (vs : List Expr) (e p : Expr) :
+    levelFormEqInst vs e p = e.levelFormEq (Expr.instantiateListS p vs 0) := by
+  induction p generalizing e with
+  | app pf pa ihf iha =>
+    cases e with
+    | app f a =>
+      rw [levelFormEqInst, ihf f, iha a, instantiateListS_app]
+      simp only [Expr.levelFormEq]
+      by_cases h : Expr.app f a
+          = .app (Expr.instantiateListS pf vs 0) (Expr.instantiateListS pa vs 0)
+      · injection h with h1 h2
+        simp [h1, h2, levelFormEq_self]
+      · simp [h]
+    | _ => simp only [levelFormEqInst]
+  | const c' ls' =>
+    cases e with
+    | const c ls => rw [levelFormEqInst, instantiateListS_const]; rfl
+    | _ => simp only [levelFormEqInst]
+  | _ => cases e <;> simp only [levelFormEqInst]
+
+/-- `ruleRhsSynAcc` is the residual's `Eq` spine behind `ruleGateSynB`. -/
+theorem ruleRhsSynAcc_eq (cv : ConstantVal) (us : List Level) (e₁ : Expr) :
+    ∀ (as acc : List Expr) (e : Expr),
+      ruleRhsSynAcc cv us e₁ acc e as =
+        match (Expr.piResidualAcc acc e as).bind eqSpine? with
+        | some (eqn, _, _, l, rhs) => if ruleGateSynB cv us e₁ eqn l then some rhs else none
+        | none => none
+  | [], acc, e => by
+    rw [ruleRhsSynAcc.eq_def, Expr.piResidualAcc.eq_def]
+    dsimp only
+    rw [Option.bind_some]
+    split
+    · simp only [instantiateListS_app, instantiateListS_const, eqSpine?, ruleGateSynB,
+        levelFormEqInst_eq]
+      rfl
+    · rfl
+  | a :: as, acc, e => by
+    rw [ruleRhsSynAcc.eq_def, Expr.piResidualAcc.eq_def]
+    dsimp only
+    cases e with
+    | forallE ty b => exact ruleRhsSynAcc_eq cv us e₁ as (a :: acc) b
+    | bvar i =>
+      cases acc with
+      | nil => rfl
+      | cons v vs => exact ruleRhsSynAcc_eq cv us e₁ (a :: as) [] _
+    | _ => rfl
+termination_by as acc => (as.length, acc.length)
+decreasing_by
+  all_goals first
+    | (apply Prod.Lex.left; simp; done)
+    | (apply Prod.Lex.right' <;> simp)
+
+/-- `ruleRhsSynAcc` from the empty accumulator against the specification's residual. -/
+theorem ruleRhsSynAcc_nil_eq (cv : ConstantVal) (us : List Level) (e₁ T : Expr)
+    (args : List Expr) :
+    ruleRhsSynAcc cv us e₁ [] T args =
+      match (piResidual T args).bind eqSpine? with
+      | some (eqn, _, _, l, rhs) => if ruleGateSynB cv us e₁ eqn l then some rhs else none
+      | none => none := by
+  have h := piResidual_spec (e := T) (args := args)
+  have hp : Expr.piResidual T args = piResidual T args := by
+    revert h; cases Expr.piResidual T args <;> cases piResidual T args <;> simp [OptEr]
+  rw [ruleRhsSynAcc_eq, ← hp]; rfl
+
 /-- The gate after a syntactic match decides `RuleGate`. -/
 theorem ruleGateSynB_iff {cv : ConstantVal} {us : List Level} {args : List Expr} {e : Expr}
     {eqn : Name} {l rhs : Expr} (hsub : ∀ x ∈ args, x ∈ appSubterms e) :
@@ -713,15 +794,19 @@ theorem rewriteFireSynC_spec (ih : SSimC mode eager env f) (henv : EnvWF env) {d
   cases hsp : (piResidual (cv.type.instantiateLevelParams cv.levelParams us) args).bind
       eqSpine? with
   | none =>
+    have hRs : ruleRhsSynAcc cv us e₁ [] (cv.type.instantiateLevelParams cv.levelParams us)
+        args = none := by rw [ruleRhsSynAcc_nil_eq, hsp]
     sym only [conleche_grind] =>
-      vcgen [constTyAtM_spec (mode := mode) (eager := eager) (env := env) hs t t us hfind,
-        piResidualM_spec (mode := mode) (eager := eager) (env := env)] <;> finish
+      vcgen [constTyAtM_spec (mode := mode) (eager := eager) (env := env) hs t t us hfind] <;>
+        finish
   | some q =>
     obtain ⟨eqn, u, A, l, rhs⟩ := q
     dsimp only
     by_cases hg : RuleGate cv us args e₁ eqn l rhs
     · rw [ite_eq_left hg]
       have hgB : ruleGateSynB cv us e₁ eqn l = true := (ruleGateSynB_iff hsub).2 hg
+      have hRs : ruleRhsSynAcc cv us e₁ [] (cv.type.instantiateLevelParams cv.levelParams us)
+          args = some rhs := by rw [ruleRhsSynAcc_nil_eq, hsp]; simp [hgB]
       have hargs : AllWS d args := fun x hx => appSubterms_WScoped e₁ (hsub x hx) hw
       obtain ⟨R, hres, hR⟩ : ∃ R, piResidual
           (cv.type.instantiateLevelParams cv.levelParams us) args = some R ∧
@@ -737,7 +822,6 @@ theorem rewriteFireSynC_spec (ih : SSimC mode eager env f) (henv : EnvWF env) {d
       have hwr := hwR.2
       sym only [conleche_grind] =>
         vcgen [constTyAtM_spec (mode := mode) (eager := eager) (env := env) hs t t us hfind,
-          piResidualM_spec (mode := mode) (eager := eager) (env := env),
           ruleCertsC_spec ih, ih.infer_spec,
           headTypeOfM_spec (mode := mode) (eager := eager) (env := env)] <;> finish
     · rw [ite_eq_right hg]
@@ -745,9 +829,11 @@ theorem rewriteFireSynC_spec (ih : SSimC mode eager env f) (henv : EnvWF env) {d
         cases h : ruleGateSynB cv us e₁ eqn l
         · rfl
         · exact absurd ((ruleGateSynB_iff (rhs := rhs) hsub).1 h) hg
+      have hRs : ruleRhsSynAcc cv us e₁ [] (cv.type.instantiateLevelParams cv.levelParams us)
+          args = none := by rw [ruleRhsSynAcc_nil_eq, hsp]; simp [hgB]
       sym only [conleche_grind] =>
-        vcgen [constTyAtM_spec (mode := mode) (eager := eager) (env := env) hs t t us hfind,
-          piResidualM_spec (mode := mode) (eager := eager) (env := env)] <;> finish
+        vcgen [constTyAtM_spec (mode := mode) (eager := eager) (env := env) hs t t us hfind] <;>
+          finish
 
 /-- One rule's firing simulates its specification: the match, then the firing. -/
 theorem rewriteAttemptC_spec (ih : SSimC mode eager env f) (henv : EnvWF env) {d : Nat}
