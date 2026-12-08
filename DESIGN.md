@@ -116795,3 +116795,43 @@ Cost on `TypeE.CertificateData.E8Rel3` with `rules-max.txt` (the export of the 2
 
 A firing costs 10.6 K instructions on top of the reductions it replaces, from 12.2 K. The fixture
 `rewrite_rule_priority_loop` takes 384.5 G against 382.4 G at gate-walk.
+
+## String literals in rule patterns: the design, not started (2026-12-08, lean4 `string-lit-keys`)
+
+The lean4 branch `string-lit-keys` (commit `2b7f42ba3c` on `359a38d0d2`) lets a rule that fires
+before unfolding meet a `String` literal. Three changes on the C++ side, and con-leche needs the
+same three to agree.
+
+* Key test. A `String` literal at the key position meets the key `String.ofList` as
+  `string_lit_to_constructor` reads it, `String.ofList` of `Char.ofNat` literals in a `List.cons`
+  spine (`literal_in_pattern_form`, called from `key_matches`). In con-leche `keyLit` reads only
+  `Nat` literals. It gets a second case, a `String` literal against the key `stringOfListName`
+  under `strLitStored`, which is `litToCtor`'s `String` arm (`strLitToConstructor`).
+* Key reduction. The key `String.ofList` reduces its argument the way a constructor key does
+  (`m_ctor` in the rule table). A key argument that is no literal and no constructor application,
+  such as a constant whose value is a literal, is replaced by its `whnf` before the key test. In
+  `keyTest` the condition `isCtorConst env.find? kc` becomes `isCtorConst env.find? kc || kc ==
+  stringOfListName`. `ctorForm` already counts a literal as constructor form, so a literal is never
+  reduced.
+* Literals below the key. Matching syntactically, a pattern position whose head is `Nat.zero`,
+  `Nat.succ` or `String.ofList` and whose term is a literal is matched again on the literal in that
+  form (`match_rewrite_pattern` with `m_rewrite_syntactic`). Before the branch, a `Nat` literal
+  met `Nat.succ` only at the key position, so `drop2 n.succ.succ` never fired on `drop2 5`.
+  `ruleMatchSyn` needs the same retry at a `.const` or `.app` pattern against a `.lit` term.
+
+The model needs nothing new. Both conversions are the step `Red.strLit` (or the `Nat` literal
+step) that `ruleRetry` already uses, and a firing with a replaced key argument is `Red.rewrite`
+with `MatchArg.red` at that argument (`preFire_bridge`). The first two changes therefore stay
+inside `keyLit` and `keyTest` and their cached twins (`keyTestI`), with `litToCtorC_spec` for the
+new arm. The third is the larger one. `ruleMatchSyn` promises that the matched view is the term
+itself, and `preAttempt` hands that view to `rewriteFire`. A literal converted below the key
+makes the view differ from the term at a nested position, so the bridge has to account for a
+`MatchArg.red` below the top level, as the whnf retry of unmarked rules (`ruleMatch`) does. Until
+then con-leche can take the first two changes alone and reject the third case, which is a
+deviation toward rejecting more.
+
+Fixtures for the parity pass: the cases of lean4 `tests/elab/rewriteRulesStringLit.lean`, one
+stream each for a literal key (`toList'_ofList` on `"ab"`), a key argument that reduces to a
+literal (`s`), an argument that reduces to `String.ofByteArray` (no firing), the empty literal
+against a `List.cons` pattern (no firing), a second literal argument (`cat_ofList`) and a `Nat`
+literal below the key (`drop2_succ`).
