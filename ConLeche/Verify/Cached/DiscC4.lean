@@ -1019,7 +1019,8 @@ theorem keySpine_eq {e : Expr} {c : Name} {us : List Level} (h : e.getAppFn = .c
     (args' : List Expr) : keySpine c us e args' = Expr.mkAppN (.const c us) args' := by
   unfold keySpine
   split
-  · rename_i ha; subst ha; rw [← h, Expr.mkAppN_getApp]
+  · rename_i ha; rw [exprListEq_eq, decide_eq_true_eq] at ha; subst ha
+    rw [← h, Expr.mkAppN_getApp]
   · rfl
 /-- One key group's test simulates its specification. -/
 theorem keyTestC_spec (ih : SSimC mode eager env f) {d : Nat} (key : Option (Nat × Name))

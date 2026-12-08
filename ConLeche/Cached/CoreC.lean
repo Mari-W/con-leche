@@ -629,10 +629,17 @@ constructor form costs no copy of the spine. -/
 @[inline] def setKeyArg (args : List Expr) (p : Nat) (a a₁ : Expr) : List Expr :=
   if a₁ = a then args else args.set p a₁
 
+/-- Equality of two lists of terms, each pair compared by `Expr`'s decision (pointers first),
+without the generic list instance's closure call per element (`exprListEq_eq`). -/
+def exprListEq : List Expr → List Expr → Bool
+  | [], [] => true
+  | a :: as, b :: bs => decide (a = b) && exprListEq as bs
+  | _, _ => false
+
 /-- **The spine with its key arguments reduced** (`preFire`'s `mkAppN (.const c us) args'`, where
 `e`'s head is `.const c us`): `e` itself where no key argument changed. -/
 @[inline] def keySpine (c : Name) (us : List Level) (e : Expr) (args' : List Expr) : Expr :=
-  if args' = e.getAppArgs then e else Expr.mkAppN (.const c us) args'
+  if exprListEq args' e.getAppArgs then e else Expr.mkAppN (.const c us) args'
 
 /-- Twin of `headSlotOpt`, one walk over the telescope (`headSlotWalk`), where the spec tries
 every position with the residual taken afresh. -/
@@ -640,13 +647,6 @@ def headSlotOptC (hT : Option Expr) (args : List Expr) (arg ty : Expr) : Bool :=
   match hT with
   | some T => headSlotWalk arg ty [] T args
   | none => false
-
-/-- Equality of two lists of terms, each pair compared by `Expr`'s decision (pointers first),
-without the generic list instance's closure call per element (`exprListEq_eq`). -/
-def exprListEq : List Expr → List Expr → Bool
-  | [], [] => true
-  | a :: as, b :: bs => decide (a = b) && exprListEq as bs
-  | _, _ => false
 
 /-- **The head-slot walk against the rule's domain before its substitution**: `headSlotWalk` at
 `instantiateListS domR accR 0` (`headSlotWalkR_eq`), where a head domain that is `domR` itself
