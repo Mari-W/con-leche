@@ -85,25 +85,42 @@ def ruleMatchSynA (n : Nat) (lps : List Name) :
     if c = c' then (matchLevels lps lv ls ls').map fun lv => (sl, lv) else none
   | _, _, _, _ => none
 
-/-- Twin of `ruleArgsSyn`: a spine whose argument count is not the left side's does not match
-(`ruleMatchSyn` walks both spines in step), so it fails before the walk.  The test before
-unfolding tries a marked rule at every prefix of the spine, and only one prefix has the left
-side's arity.  The statement's telescope is read once and the slots live in an array
-(`ruleMatchSynA`). -/
-def ruleArgsSynC (cv : ConstantVal) (e : Expr) : Option (List Expr × List Level) :=
-  let rt := ruleTele cv.type
-  match rt.2 with
-  | .app (.app (.app (.const _ [_]) _) l₀) _ =>
-    if appCount e = appCount l₀ then
-      match ruleMatchSynA rt.1 cv.levelParams l₀ (Array.replicate rt.1 none)
-          (List.replicate cv.levelParams.length none) e with
-      | some (sl, lv) =>
-        match sl.toList.mapM id, ruleLevels cv.levelParams lv l₀ with
-        | some args, some us => some (args, us)
-        | _, _ => none
-      | none => none
-    else none
+/-- **The parts of a marked rule's syntactic match that do not depend on the term**: the stored
+theorem, the number of binders of its statement, its left side and the left side's argument
+count.  The test before unfolding reads them once per rule (`ruleShape?`) instead of at every
+prefix of the spine. -/
+structure RuleShape where
+  cv : ConstantVal
+  n : Nat
+  l₀ : Expr
+  arity : Nat
+
+/-- The shape of the marked rule `t`: none where `t` is no stored theorem or its statement's
+body is no `Eq` spine (`ruleArgsSyn` matches nothing then). -/
+def ruleShape? (find? : Name → Option ConstantInfo) (t : Name) : Option RuleShape :=
+  match find? t with
+  | some (.thmInfo cv) =>
+    let rt := ruleTele cv.type
+    match rt.2 with
+    | .app (.app (.app (.const _ [_]) _) l₀) _ => some ⟨cv, rt.1, l₀, appCount l₀⟩
+    | _ => none
   | _ => none
+
+/-- Twin of `ruleArgsSyn` at the rule's shape, `m` the term's argument count: a spine whose
+argument count is not the left side's does not match (`ruleMatchSyn` walks both spines in
+step), so it fails before the walk.  The test before unfolding tries a marked rule at every
+prefix of the spine, and only one prefix has the left side's arity.  The slots live in an array
+(`ruleMatchSynA`). -/
+def ruleArgsSynC (sh : RuleShape) (m : Nat) (e : Expr) : Option (List Expr × List Level) :=
+  if m = sh.arity then
+    match ruleMatchSynA sh.n sh.cv.levelParams sh.l₀ (Array.replicate sh.n none)
+        (List.replicate sh.cv.levelParams.length none) e with
+    | some (sl, lv) =>
+      match sl.toList.mapM id, ruleLevels sh.cv.levelParams lv sh.l₀ with
+      | some args, some us => some (args, us)
+      | _, _ => none
+    | none => none
+  else none
 
 /-- **The rule gate after a syntactic match** (`RuleGate` without its subterm conjunct): the
 syntactic match binds every argument to a subterm of the term's application tree
@@ -1591,36 +1608,36 @@ def rewriteFireSynI (eager : Bool) (lv : Nat) (depth : Nat) (e : Expr) (thm : Na
   | none => pure none
 termination_by (lv, 28, 1, 2)
 
-/-- Twin of `preAttempt`. -/
-def preAttemptI (eager : Bool) (lv : Nat) (depth : Nat) (e e' : Expr) (t : Name) :
-    CheckCM (Option Expr) :=
-  match fe.find? t with
-  | some (.thmInfo cv) =>
-    match ruleArgsSynC cv e' with
-    | some (args, us) => rewriteFireSynI eager lv depth e t cv args us e'
+/-- Twin of `preAttempt` at the rule's shape (`ruleShape?`). -/
+def preAttemptI (eager : Bool) (lv : Nat) (depth : Nat) (e e' : Expr) (t : Name)
+    (sh : Option RuleShape) : CheckCM (Option Expr) :=
+  match sh with
+  | some sh =>
+    match ruleArgsSynC sh (appCount e') e' with
+    | some (args, us) => rewriteFireSynI eager lv depth e t sh.cv args us e'
     | none => pure none
-  | _ => pure none
+  | none => pure none
 termination_by (lv, 28, 2, 0)
 
-/-- Twin of `preAt`. -/
-def preAtI (eager : Bool) (lv : Nat) (depth : Nat) (t : Name) :
+/-- Twin of `preAt`, the rule's shape read once for all prefixes. -/
+def preAtI (eager : Bool) (lv : Nat) (depth : Nat) (t : Name) (sh : Option RuleShape) :
     Expr → Expr → CheckCM (Option Expr)
   | .app f a, .app f' a' => do
-    match ← preAttemptI eager lv depth (.app f a) (.app f' a') t with
+    match ← preAttemptI eager lv depth (.app f a) (.app f' a') t sh with
     | some e₂ => pure (some e₂)
     | none =>
-      match ← preAtI eager lv depth t f f' with
+      match ← preAtI eager lv depth t sh f f' with
       | some f₂ => pure (some (.app f₂ a))
       | none => pure none
-  | e, e' => preAttemptI eager lv depth e e' t
+  | e, e' => preAttemptI eager lv depth e e' t sh
 termination_by e _ => (lv, 28, 2, 1 + sizeOf e)
 
-/-- Twin of `preRules`. -/
+/-- Twin of `preRules`: each rule's shape read once (`ruleShape?`), not at every prefix. -/
 def preRulesI (eager : Bool) (lv : Nat) (depth : Nat) (e e' : Expr) :
     List Name → CheckCM (Option (Name × Expr))
   | [] => pure none
   | t :: ts => do
-    match ← preAtI eager lv depth t e e' with
+    match ← preAtI eager lv depth t (ruleShape? fe.find? t) e e' with
     | some e₂ => pure (some (t, e₂))
     | none => preRulesI eager lv depth e e' ts
 termination_by ts => (lv, 28, 3, ts.length)

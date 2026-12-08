@@ -644,13 +644,13 @@ theorem rewriteFireSynI_congr (hfe : fe₁.find? = fe₂.find?) (h : SlotsEq mod
 /-- `preAttemptI` reads `fe` only through `find?`. -/
 theorem preAttemptI_congr (hfe : fe₁.find? = fe₂.find?) (h : SlotsEq mode fe₁ fe₂ lv) :
     preAttemptI mode fe₁ eager lv = preAttemptI mode fe₂ eager lv := by
-  funext depth e e' t; rw [preAttemptI.eq_def, preAttemptI.eq_def]
-  simp only [hfe, rewriteFireSynI_congr hfe h]
+  funext depth e e' t sh; rw [preAttemptI.eq_def, preAttemptI.eq_def]
+  simp only [rewriteFireSynI_congr hfe h]
 
 /-- `preAtI` reads `fe` only through `find?`. -/
 theorem preAtI_congr (hfe : fe₁.find? = fe₂.find?) (h : SlotsEq mode fe₁ fe₂ lv) :
     preAtI mode fe₁ eager lv = preAtI mode fe₂ eager lv := by
-  funext depth t e
+  funext depth t sh e
   induction e with
   | app f a ihf _ =>
     funext e'; rw [preAtI.eq_def, preAtI.eq_def]
@@ -665,7 +665,7 @@ theorem preRulesI_congr (hfe : fe₁.find? = fe₂.find?) (h : SlotsEq mode fe�
   | nil => rw [preRulesI.eq_def, preRulesI.eq_def]
   | cons t ts ih =>
     rw [preRulesI.eq_def, preRulesI.eq_def]
-    simp only [preAtI_congr hfe h, ih]
+    simp only [hfe, preAtI_congr hfe h, ih]
 
 /-- `preKeysM` reads `fe` through `find?` and the rule map. -/
 theorem preKeysM_congr (hfe : fe₁.find? = fe₂.find?) (hru : fe₁.rulesFor = fe₂.rulesFor) :

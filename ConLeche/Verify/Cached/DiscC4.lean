@@ -673,34 +673,51 @@ theorem ruleMatchSynA_eq (n : Nat) (lps : List Name) (p : Expr) :
     | _ => rfl
   | _ => intro sl lv e; cases e <;> rfl
 
-/-- The cached syntactic match is the specification's. -/
-theorem ruleArgsSynC_eq (cv : ConstantVal) (e : Expr) : ruleArgsSynC cv e = ruleArgsSyn cv e := by
-  unfold ruleArgsSynC
-  dsimp only
+/-- A rule's shape is read off its stored statement, and the match at the shape and the term's
+argument count is the specification's. -/
+theorem ruleShape?_some {find? : Name → Option ConstantInfo} {t : Name} {sh : RuleShape}
+    (h : ruleShape? find? t = some sh) (e : Expr) :
+    find? t = some (.thmInfo sh.cv) ∧ ruleArgsSynC sh (appCount e) e = ruleArgsSyn sh.cv e := by
+  unfold ruleShape? at h
+  split at h
+  · rename_i cv hft
+    dsimp only at h
+    split at h
+    · rename_i eqn u A l₀ r hT
+      simp only [Option.some.injEq] at h
+      subst h
+      refine ⟨hft, ?_⟩
+      unfold ruleArgsSynC
+      dsimp only
+      split
+      · unfold ruleArgsSyn
+        simp only [hT]
+        have h := ruleMatchSynA_eq (ruleTele cv.type).1 cv.levelParams l₀
+          (Array.replicate (ruleTele cv.type).1 none) (List.replicate cv.levelParams.length none) e
+        rw [Array.toList_replicate] at h
+        cases hA : ruleMatchSynA (ruleTele cv.type).1 cv.levelParams l₀
+            (Array.replicate (ruleTele cv.type).1 none) (List.replicate cv.levelParams.length none)
+            e with
+        | none => rw [hA] at h; simp only [Option.map_none] at h; rw [← h]
+        | some q =>
+          obtain ⟨sl, lv⟩ := q; rw [hA] at h; simp only [Option.map_some] at h; rw [← h]; rfl
+      · rename_i hc
+        exact (ruleArgsSyn_none_of hT hc).symm
+    · exact nomatch h
+  · exact nomatch h
+
+/-- A stored theorem without a shape matches nothing. -/
+theorem ruleShape?_none {find? : Name → Option ConstantInfo} {t : Name} {cv : ConstantVal}
+    (h : ruleShape? find? t = none) (hft : find? t = some (.thmInfo cv)) (e : Expr) :
+    ruleArgsSyn cv e = none := by
+  unfold ruleShape? at h
+  rw [hft] at h
+  dsimp only at h
+  unfold ruleArgsSyn
   split
   · rename_i eqn u A l₀ r hT
-    split
-    · unfold ruleArgsSyn
-      simp only [hT]
-      have h := ruleMatchSynA_eq (ruleTele cv.type).1 cv.levelParams l₀
-        (Array.replicate (ruleTele cv.type).1 none) (List.replicate cv.levelParams.length none) e
-      rw [Array.toList_replicate] at h
-      cases hA : ruleMatchSynA (ruleTele cv.type).1 cv.levelParams l₀
-          (Array.replicate (ruleTele cv.type).1 none) (List.replicate cv.levelParams.length none) e with
-      | none => rw [hA] at h; simp only [Option.map_none] at h; rw [← h]
-      | some q => obtain ⟨sl, lv⟩ := q; rw [hA] at h; simp only [Option.map_some] at h; rw [← h]; rfl
-    · rename_i hc
-      unfold ruleArgsSyn
-      simp only [hT]
-      split
-      · rename_i heq
-        exact absurd (ruleMatchSyn_appCount l₀ heq).symm hc
-      · rfl
-  · rename_i hne
-    unfold ruleArgsSyn
-    split
-    · rename_i heq; exact (hne _ _ _ _ _ heq).elim
-    · rfl
+    simp [hT] at h
+  · rfl
 
 private theorem self_mem_appSubtermsC (e : Expr) : e ∈ appSubterms e := by
   cases e <;> simp [appSubterms]
@@ -1060,34 +1077,45 @@ theorem keyScanC_spec (ih : SSimC mode eager env f) {d : Nat} :
     sym only [conleche_grind, keyScan] =>
       vcgen [keyScanI.eq_def, keyTestC_spec ih k, ihk] <;> finish
 
-/-- A marked rule at the term with its key arguments reduced simulates its specification. -/
+/-- A marked rule at the term with its key arguments reduced simulates its specification, the
+rule read through its shape. -/
 theorem preAttemptC_spec (ih : SSimC mode eager env f) (henv : EnvWF env) {d : Nat}
     {e e' : Expr} (t : Name) {s₀ : CState} (hs : CSOK mode eager env s₀) (hw : Expr.WScoped d e') :
-    ⦃fun s => s = s₀⦄ preAttemptI mode (mkFEnv env) eager f d e e' t
+    ⦃fun s => s = s₀⦄
+      preAttemptI mode (mkFEnv env) eager f d e e' t (ruleShape? (mkFEnv env).find? t)
     ⦃fun o s' => CSOK mode eager env s' ∧
       Runs (preAttempt (fueledFns mode eager env) env d e e' t) o ∧ OptWS d o; ⊤⦄ := by
   unfold preAttemptI preAttempt
   rw [mkFEnv_find_fun]
-  cases hft : env.find? t with
-  | none => sym only [conleche_grind] => vcgen <;> finish
-  | some ci =>
-    cases ci
-    case thmInfo cv =>
-      dsimp only
-      rw [ruleArgsSynC_eq]
-      cases hm : ruleArgsSyn cv e' with
-      | none => sym only [conleche_grind] => vcgen <;> finish
-      | some au =>
-        obtain ⟨args, us⟩ := au
+  cases hsh : ruleShape? env.find? t with
+  | none =>
+    cases hft : env.find? t with
+    | none => sym only [conleche_grind] => vcgen <;> finish
+    | some ci =>
+      cases ci
+      case thmInfo cv =>
         dsimp only
-        exact rewriteFireSynC_spec ih henv hft args us hs hw (ruleArgsSyn_sub hm)
-    all_goals sym only [conleche_grind] => vcgen <;> finish
+        rw [ruleShape?_none hsh hft]
+        sym only [conleche_grind] => vcgen <;> finish
+      all_goals sym only [conleche_grind] => vcgen <;> finish
+  | some sh =>
+    obtain ⟨hft, heq⟩ := ruleShape?_some hsh e'
+    rw [hft]
+    dsimp only
+    rw [heq]
+    cases hm : ruleArgsSyn sh.cv e' with
+    | none => sym only [conleche_grind] => vcgen <;> finish
+    | some au =>
+      obtain ⟨args, us⟩ := au
+      dsimp only
+      exact rewriteFireSynC_spec ih henv hft args us hs hw (ruleArgsSyn_sub hm)
 
 /-- A marked rule against the prefix of its arity simulates its specification. -/
 theorem preAtC_spec (ih : SSimC mode eager env f) (henv : EnvWF env) {d : Nat} (t : Name) :
     ∀ (e e' : Expr) {s₀ : CState}, CSOK mode eager env s₀ → Expr.WScoped d e →
     Expr.WScoped d e' →
-    ⦃fun s => s = s₀⦄ preAtI mode (mkFEnv env) eager f d t e e'
+    ⦃fun s => s = s₀⦄ preAtI mode (mkFEnv env) eager f d t (ruleShape? (mkFEnv env).find? t)
+      e e'
     ⦃fun o s' => CSOK mode eager env s' ∧
       Runs (preAt (fueledFns mode eager env) env d t e e') o ∧ OptWS d o; ⊤⦄ := by
   intro e
