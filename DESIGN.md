@@ -116835,3 +116835,115 @@ stream each for a literal key (`toList'_ofList` on `"ab"`), a key argument that 
 literal (`s`), an argument that reduces to `String.ofByteArray` (no firing), the empty literal
 against a `List.cons` pattern (no firing), a second literal argument (`cat_ofList`) and a `Nat`
 literal below the key (`drop2_succ`).
+
+## An evaluator for closed terms: what the model needs (2026-12-08, lean4 `kernel-eval`, design only)
+
+The lean4 branch `kernel-eval` (commit `055aeb6cf8` on `359a38d0d2`, `src/kernel/kernel_eval.cpp`)
+decides a closed conversion against a `Bool` constructor or a `Nat` literal with an environment
+machine instead of the lazy checker, when `LEAN_KERNEL_EVAL=1`. This is the conversion that
+`decide`, `decide +kernel` and every `E2K` site leave, `Eq.refl true : e = true`. The hook sits in
+`is_def_eq_core` before the official eq-true clause. con-leche's counterpart is the constructor
+shortcut of `defeqBody`, which head-normalises the other side with `r.whnf`. The question for
+con-leche is whether a machine in place of that `whnf` call needs the model to change.
+
+### The machine
+
+The C++ prototype evaluates by need. A value is a constructor application, a literal, a closure
+(a λ with its environment), a partial application of a recursor, quotient eliminator, `Nat`
+operation or rule head, a neutral application (an axiom, an opaque constant, an inductive type, a
+theorem not yet needed) or a delayed sort or ∀. An argument becomes a thunk, the term with its
+environment, forced at most once. A definition's value is one thunk per constant and levels, so a
+constant whose value is data is evaluated once per declaration. The steps are the kernel's own.
+β binds an environment entry, δ forces the definition's thunk, ι forces the major premise and
+applies the instantiated rule to the parameters, motives, minors and fields, ζ binds the value
+lazily, a projection forces its structure, `Quot.lift` and `Quot.ind` force their `Quot.mk`, the
+fourteen `Nat` operations compute on GMP when both arguments force to literals and unfold
+otherwise, and rules marked `↓` fire before δ where their left side matches the forced arguments.
+A K-like recursor fires when the recursor's index arguments are definitionally equal to those of
+its constructor at the parameters (`is_def_eq` on read-back terms), which is `to_cnstr_when_K`
+without the major's type. Anything else (a free variable, a recursor whose major is neutral, a
+projection of a neutral, a non-linear rule) aborts, and the lazy checker runs on the original
+pair. Two caches stand in for the lazy checker's whnf cache. Equal argument terms under the same
+environment entries share one thunk, and a definition whose leading binders are data, functions,
+types or values of a type variable is memoized on its arguments, literals compared by value and
+everything else by identity. Both switch themselves off for a head that rarely hits.
+
+### Where the C++ machine does more than con-leche's `Red`
+
+* It unfolds a theorem when a recursor forces a proof as its major (the C++ `is_delta`). con-leche
+  never unfolds a theorem, so its machine aborts there, as its lazy path gets stuck there.
+* It computes `Nat.add`, `Nat.sub`, `Nat.mul` and the others on literals of any size and checks
+  sizes only for `Nat.pow` and `Nat.shiftLeft`, which go to `reduce_nat` beyond small arguments.
+  The official limit of 128 MB per literal is not checked. This accepts more and touches nothing
+  the model sees.
+* It fires a rule without the argument certificate, as the C++ kernel does by default.
+
+### What con-leche needs
+
+`Red` is a relation of head steps with premises (`ConLeche/Rules/Rel.lean`). It has β, ζ, δ, ι with
+its major reduced in a premise, projections, literal conversions, `Nat` folds with both arguments
+reduced in premises, the K rescue and rule firings. It has `appFn` and `projArg` but no step inside
+an argument. A machine that evaluates by need fits this relation as it is. Read a thunk back as
+the term it was created from, never as its value. Then a machine state reads back to a term in
+which only head positions ever change, and each machine step is one `Red` constructor (or `trans`
+of a few) on that term. A forced thunk enters a `Red` derivation only where `Red` itself reduces
+a subterm, at the head (`appFn` chains), at a major premise (`iota`), at a projected structure
+(`projArg`) and at the arguments of a `Nat` operation (`natOp`, `natSucc`). Sharing costs nothing
+in the proof. A thunk forced once has one derivation from its term to its value, and every later
+use reuses that derivation.
+
+Sketch, for the machine without the value memo. A store `σ` holds thunks `t` with a term
+`t.e`, an environment `t.ρ` (a list of thunks) and possibly a value.
+
+```lean
+-- read back: a thunk is its own term, never its value
+def rbT (σ : Store) (t : Ptr) : Expr := (σ t).e.instantiateList ((σ t).ρ.map (rbT σ))
+def rb  (σ : Store) : MVal → Expr
+  | .ctor c us args    => mkAppN (.const c us) (args.map (rbT σ))
+  | .neutral c us args => mkAppN (.const c us) (args.map (rbT σ))
+  | .lit l             => .lit l
+  | .clos lam ρ        => lam.instantiateList (ρ.map (rbT σ))
+  | .delayed e ρ       => e.instantiateList (ρ.map (rbT σ))
+
+-- every forced thunk reduces to its value
+def Good (env : Env) (d : Nat) (σ : Store) : Prop :=
+  ∀ t v, (σ t).val = some v → Red env d (rbT σ t) (rb σ v)
+
+theorem run_red {fuel e ρ st σ v σ'} (h : run env fuel e ρ st σ = .ok (v, σ')) (hg : Good env d σ) :
+    Good env d σ' ∧ σ ≤ σ' ∧
+      Red env d (mkAppN (e.instantiateList (ρ.map (rbT σ))) (st.map (rbT σ))) (rb σ' v)
+```
+
+`σ ≤ σ'` says that the store only grows and only fills values, so `rbT` agrees on old thunks.
+The proof is an induction on `run`'s fuel with one case per machine step. The β case is
+`Red.beta` under `appFn` with `instantiateList (a :: ρ) = (instantiateList ρ ↑).instantiate1 a`. The
+variable case is `Good` at the forced thunk. The δ case is `Red.delta` with the definition's thunk.
+The ι case is `Red.iota` with the major's derivation from the induction hypothesis. Its other
+premises (the telescope's arity, `IotaCaseS`, and for case 3 the constructor certificate and the
+index comparison) are checks the machine must make on read-back terms before it fires, as
+`iotaRec` makes them now, or abort. The `Nat` case is `Red.natOp` with both arguments'
+derivations, a firing is `Red.rewrite` with `CertsR` on the read-back arguments, which is a type
+check per firing as in the lazy path. The hook then needs `red_sound` and the constructor
+shortcut's existing argument that a reduct is definitionally equal to its source. Nothing in
+`Model/` changes. The cost is in `Verify/`, a cached twin of the machine and its simulation, in the
+style of the `whnf` knot.
+
+Two parts of the C++ machine do not fit this relation.
+
+* The memo by value. An entry made for `f a b` is used for `f a' b'` when `a` and `a'` force to the
+  same literal. The current term `f a' b'` reaches the stored value only through `a'` reduced
+  inside an argument. The same holds for strict evaluation, which puts values in place of argument
+  terms. Both need a congruence step `Red.appArg : Red env d a a' → Red env d (.app f a) (.app f a')`
+  with a soundness lemma `Red.appArg_sound`. That lemma is a model change, if a small one. It needs
+  that an application whose denotation is not the point has an argument whose denotation is not
+  the point, which is how `Red.beta_sound` already argues about the domain of a graph. The memo by
+  identity (the same thunk) and the shared argument terms need nothing, because the same thunk is
+  the same term.
+* Theorem unfolding. With `Red.delta` restricted to definitions, a proof forced as a major premise
+  stays stuck. The spike of task #367 added `Red.accRec` and `Red.kRec`, both proved sound, which
+  fire `Acc.rec` and a K-like recursor without reducing the proof. Either the con-leche machine
+  aborts there, as now, or those two rules come back from the spike branch.
+
+Not implemented in con-leche. A machine, its cached twin and the simulation are not a small
+change, and the C++ numbers (performance.md, "Strict evaluation of closed terms (2026-12)") say
+first where it pays.
