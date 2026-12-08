@@ -697,6 +697,46 @@ def headSlotOptR (hT : Option Expr) (args : List Expr) (arg domR : Expr) (accR :
   | some T => headSlotWalkR arg domR accR [] T args
   | none => false
 
+/-- **The head's slots**, read once per firing: each argument of the term with the head's domain
+at its position and the arguments passed before it, as `headSlotWalkR` meets them. -/
+inductive HeadSlots where
+  | nil
+  | cons (a dom : Expr) (acc : List Expr) (rest : HeadSlots)
+
+/-- The positions `headSlotWalkR` visits, in its order. -/
+def headSlotsOf : List Expr → Expr → List Expr → HeadSlots
+  | acc, e, as =>
+    match e with
+    | .forallE dom b =>
+      match as with
+      | [] => .nil
+      | a :: as' => .cons a dom acc (headSlotsOf (a :: acc) b as')
+    | .bvar _ =>
+      match acc with
+      | [] => .nil
+      | _ :: _ => headSlotsOf [] (Expr.instantiateListS e acc 0) as
+    | _ => .nil
+termination_by acc _ as => (as.length, acc.length)
+decreasing_by
+  all_goals first
+    | (apply Prod.Lex.right; simp +arith +decide)
+    | (apply Prod.Lex.left; simp +arith +decide)
+
+/-- The head's slots of a firing (`headSlotOptR`'s walk): none without a head type. -/
+def headSlotsOpt (hT : Option Expr) (args : List Expr) : HeadSlots :=
+  match hT with
+  | some T => headSlotsOf [] T args
+  | none => .nil
+
+/-- `headSlotWalkR` over the head's slots read before (`headSlotIn_eq`). -/
+def headSlotIn (arg domR : Expr) (accR : List Expr) : HeadSlots → Bool
+  | .nil => false
+  | .cons a dom acc rest =>
+    (decide (a = arg) &&
+      ((decide (dom = domR) && exprListEq acc accR) ||
+        decide (Expr.instantiateListS dom acc 0 = Expr.instantiateListS domR accR 0))) ||
+      headSlotIn arg domR accR rest
+
 /- Every read of the mode below is one of the `CheckMode` functions of
 `ConLeche/Kernel/Env.lean`, each a `match` on the enum.  The ι cone
 (`majorToCtorI` → `prepareMajorI` → `iotaRecI`) reads the mode through
@@ -803,36 +843,37 @@ def iotaCertsFullI (eager : Bool) (lv : Nat) (depth : Nat)
   iotaCertsFullIAux eager lv depth ty [] args
 termination_by (lv, 3, 0, 0)
 
-/-- Twin of `ruleCerts`, in the bulk form of `iotaCertsFullIAux`: a head slot (`headSlotOptR`, the
-test against the binder's domain before its substitution) skips the inference and the
-substitution, every other slot is certified at the FULL grade. -/
-def ruleCertsIAux (eager : Bool) (lv : Nat) (depth : Nat) (eargs : List Expr) (hT : Option Expr) :
+/-- Twin of `ruleCerts`, in the bulk form of `iotaCertsFullIAux`: a head slot (`headSlotIn` over
+the head's slots read once per firing, the test against the binder's domain before its
+substitution) skips the inference and the substitution, every other slot is certified at the
+FULL grade. -/
+def ruleCertsIAux (eager : Bool) (lv : Nat) (depth : Nat) (hv : HeadSlots) :
     Expr → List Expr → List Expr → CheckCM Bool
   | _, _, [] => pure true
   | ty, acc, arg :: rest => do
     match ty with
     | .forallE dom body => do
-        if headSlotOptR hT eargs arg dom acc then
-          ruleCertsIAux eager lv depth eargs hT body (arg :: acc) rest
+        if headSlotIn arg dom acc hv then
+          ruleCertsIAux eager lv depth hv body (arg :: acc) rest
         else
           let dom' ← pure (Expr.instantiateListS dom acc 0)
           let ta ← inferI eager lv false depth arg
           if ← defeqI eager lv depth ta dom' then
-            ruleCertsIAux eager lv depth eargs hT body (arg :: acc) rest
+            ruleCertsIAux eager lv depth hv body (arg :: acc) rest
           else pure false
     | .bvar _ =>
       match acc with
       | [] => pure false
       | _ :: _ => do
         let ty' ← instListM ty acc
-        ruleCertsIAux eager lv depth eargs hT ty' [] (arg :: rest)
+        ruleCertsIAux eager lv depth hv ty' [] (arg :: rest)
     | _ => pure false
 termination_by _ acc args => (lv, 2, 2 * args.length + acc.length, 0)
 
-/-- Twin of `ruleCerts`, at the empty accumulator. -/
+/-- Twin of `ruleCerts`, at the empty accumulator, the head's slots read once (`headSlotsOpt`). -/
 def ruleCertsI (eager : Bool) (lv : Nat) (depth : Nat) (eargs : List Expr) (hT : Option Expr)
     (ty : Expr) (args : List Expr) : CheckCM Bool :=
-  ruleCertsIAux eager lv depth eargs hT ty [] args
+  ruleCertsIAux eager lv depth (headSlotsOpt hT eargs) ty [] args
 termination_by (lv, 3, 0, 0)
 
 /-- Twin of `defEqList`. -/

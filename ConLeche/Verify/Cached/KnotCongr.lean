@@ -283,16 +283,16 @@ theorem iotaCertsFullI_congr (hfe : fe₁.find? = fe₂.find?) (h : SlotsEq mode
 
 /-- `ruleCertsIAux` only threads `fe` (`iotaCertsFullIAux_congr`). -/
 theorem ruleCertsIAux_congr (_hfe : fe₁.find? = fe₂.find?) (h : SlotsEq mode fe₁ fe₂ lv)
-    (depth : Nat) (eargs : List Expr) (hT : Option Expr) :
+    (depth : Nat) (hv : HeadSlots) :
     ∀ (args : List Expr) (ty : Expr) (acc : List Expr),
-    ruleCertsIAux mode fe₁ eager lv depth eargs hT ty acc args =
-      ruleCertsIAux mode fe₂ eager lv depth eargs hT ty acc args := by
+    ruleCertsIAux mode fe₁ eager lv depth hv ty acc args =
+      ruleCertsIAux mode fe₂ eager lv depth hv ty acc args := by
   intro args
   induction args with
   | nil => intro ty acc; rw [ruleCertsIAux.eq_def, ruleCertsIAux.eq_def]
   | cons arg rest ih =>
-    have h₀ : ∀ ty, ruleCertsIAux mode fe₁ eager lv depth eargs hT ty [] (arg :: rest) =
-        ruleCertsIAux mode fe₂ eager lv depth eargs hT ty [] (arg :: rest) := by
+    have h₀ : ∀ ty, ruleCertsIAux mode fe₁ eager lv depth hv ty [] (arg :: rest) =
+        ruleCertsIAux mode fe₂ eager lv depth hv ty [] (arg :: rest) := by
       intro ty
       rw [ruleCertsIAux.eq_def, ruleCertsIAux.eq_def]
       cases ty <;> simp only [h, ih]
@@ -304,7 +304,7 @@ theorem ruleCertsIAux_congr (_hfe : fe₁.find? = fe₂.find?) (h : SlotsEq mode
 theorem ruleCertsI_congr (hfe : fe₁.find? = fe₂.find?) (h : SlotsEq mode fe₁ fe₂ lv) :
     ruleCertsI mode fe₁ eager lv = ruleCertsI mode fe₂ eager lv := by
   funext depth eargs hT ty args; rw [ruleCertsI.eq_def, ruleCertsI.eq_def]
-  exact ruleCertsIAux_congr hfe h depth eargs hT args ty []
+  exact ruleCertsIAux_congr hfe h depth (headSlotsOpt hT eargs) args ty []
 
 /-- `defEqListI` only threads `fe`. -/
 theorem defEqListI_congr (_hfe : fe₁.find? = fe₂.find?) (h : SlotsEq mode fe₁ fe₂ lv) :
