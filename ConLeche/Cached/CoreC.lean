@@ -112,6 +112,13 @@ def ruleGateSynB (cv : ConstantVal) (us : List Level) (e : Expr) (eqn : Name) (l
   decide (eqn = eqName) && decide (us.length = cv.levelParams.length) && e.levelFormEq l &&
     e.getAppFn.isConstB
 
+/-- Equality of two lists of levels without the generic list instance's closure call per element
+(`levelListEq_eq`). -/
+def levelListEq : List Level → List Level → Bool
+  | [], [] => true
+  | a :: as, b :: bs => decide (a = b) && levelListEq as bs
+  | _, _ => false
+
 /-- **The left side compared without its instance**: `e` against `p` with `vs` substituted for
 `p`'s loose bound variables, as `e.levelFormEq (instantiateListS p vs 0)` (`levelFormEqInst_eq`).
 Applications and constants of the left side are compared node by node, a variable with the closed
@@ -119,7 +126,7 @@ argument it stands for, and only a leaf of another kind is substituted, so a com
 instance of the left side. -/
 def levelFormEqInst (vs : List Expr) : Expr → Expr → Bool
   | .app f a, .app pf pa => levelFormEqInst vs f pf && levelFormEqInst vs a pa
-  | .const c ls, .const c' ls' => decide (c = c') && (decide (ls = ls') || Level.formsEq ls ls')
+  | .const c ls, .const c' ls' => decide (c = c') && (levelListEq ls ls' || Level.formsEq ls ls')
   | e, .bvar k =>
     match vs[k]? with
     | some v =>

@@ -421,6 +421,13 @@ theorem instantiateListS_bvar_closed {vs : List Expr} {k : Nat} {v : Expr} (hv :
   simp only [Nat.not_lt_zero, ↓reduceIte, Nat.sub_zero, hk, ↓reduceDIte]
   exact instantiateList_of_bvarB (by omega) _
 
+theorem levelListEq_eq : ∀ (xs ys : List Level), levelListEq xs ys = decide (xs = ys)
+  | [], [] => rfl
+  | [], _ :: _ => rfl
+  | _ :: _, [] => rfl
+  | a :: as, b :: bs => by
+    simp only [levelListEq, levelListEq_eq as bs, List.cons.injEq, Bool.decide_and]
+
 /-- The left side compared without its instance is the comparison with its instance. -/
 theorem levelFormEqInst_eq (vs : List Expr) (e p : Expr) :
     levelFormEqInst vs e p = e.levelFormEq (Expr.instantiateListS p vs 0) := by
@@ -439,7 +446,7 @@ theorem levelFormEqInst_eq (vs : List Expr) (e p : Expr) :
   | const c' ls' =>
     cases e with
     | const c ls =>
-      rw [levelFormEqInst, instantiateListS_const]
+      rw [levelFormEqInst, instantiateListS_const, levelListEq_eq]
       by_cases h : ls = ls'
       · subst h; simp [Expr.levelFormEq, formsEq_self]
       · simp [Expr.levelFormEq, h]
