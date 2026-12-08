@@ -1082,11 +1082,10 @@ rule read through its shape. -/
 theorem preAttemptC_spec (ih : SSimC mode eager env f) (henv : EnvWF env) {d : Nat}
     {e e' : Expr} (t : Name) {s₀ : CState} (hs : CSOK mode eager env s₀) (hw : Expr.WScoped d e') :
     ⦃fun s => s = s₀⦄
-      preAttemptI mode (mkFEnv env) eager f d e e' t (ruleShape? (mkFEnv env).find? t)
+      preAttemptI mode (mkFEnv env) eager f d e e' t (ruleShape? env.find? t)
     ⦃fun o s' => CSOK mode eager env s' ∧
       Runs (preAttempt (fueledFns mode eager env) env d e e' t) o ∧ OptWS d o; ⊤⦄ := by
   unfold preAttemptI preAttempt
-  rw [mkFEnv_find_fun]
   cases hsh : ruleShape? env.find? t with
   | none =>
     cases hft : env.find? t with
@@ -1114,7 +1113,7 @@ theorem preAttemptC_spec (ih : SSimC mode eager env f) (henv : EnvWF env) {d : N
 theorem preAtC_spec (ih : SSimC mode eager env f) (henv : EnvWF env) {d : Nat} (t : Name) :
     ∀ (e e' : Expr) {s₀ : CState}, CSOK mode eager env s₀ → Expr.WScoped d e →
     Expr.WScoped d e' →
-    ⦃fun s => s = s₀⦄ preAtI mode (mkFEnv env) eager f d t (ruleShape? (mkFEnv env).find? t)
+    ⦃fun s => s = s₀⦄ preAtI mode (mkFEnv env) eager f d t (ruleShape? env.find? t)
       e e'
     ⦃fun o s' => CSOK mode eager env s' ∧
       Runs (preAt (fueledFns mode eager env) env d t e e') o ∧ OptWS d o; ⊤⦄ := by
@@ -1134,21 +1133,57 @@ theorem preAtC_spec (ih : SSimC mode eager env f) (henv : EnvWF env) {d : Nat} (
     rw [preAtI.eq_def, preAt.eq_def]
     exact preAttemptC_spec ih henv t hs hw
 
-/-- The marked rules in order simulate their specification. -/
-theorem preRulesC_spec (ih : SSimC mode eager env f) (henv : EnvWF env) {d : Nat}
-    {e e' : Expr} (hwe : Expr.WScoped d e) (hw : Expr.WScoped d e') (ts : List Name) :
-    ∀ {s₀ : CState}, CSOK mode eager env s₀ →
-    ⦃fun s => s = s₀⦄ preRulesI mode (mkFEnv env) eager f d e e' ts
-    ⦃fun o s' => CSOK mode eager env s' ∧
-      Runs (preRules (fueledFns mode eager env) env d e e' ts) o ∧ RuleWS d o; ⊤⦄ := by
+/-- The memo's marked rules carry their shapes. -/
+theorem preKeysOf_shapes (find? : Name → Option ConstantInfo) (rulesFor : Name → List Name)
+    (c : Name) : ∀ p ∈ (preKeysOf find? rulesFor c).1, p.2.2 = ruleShape? find? p.1 := by
+  intro p hp
+  simp only [preKeysOf, List.mem_map] at hp
+  obtain ⟨t, _, rfl⟩ := hp
+  rfl
+
+/-- The memo's marked rules with their keys are the specification's. -/
+theorem preKeysOf_keys (find? : Name → Option ConstantInfo) (rulesFor : Name → List Name)
+    (c : Name) :
+    (preKeysOf find? rulesFor c).1.map (fun p => (p.1, p.2.1)) =
+      (preRulesFor rulesFor c).zip ((preRulesFor rulesFor c).map (ruleKey find? rulesFor c)) := by
+  simp only [preKeysOf]
+  generalize preRulesFor rulesFor c = ts
   induction ts with
+  | nil => rfl
+  | cons t ts ih => simp only [List.map_cons, List.zip_cons_cons, ih]
+
+/-- The marked rules in order with their keys and shapes simulate the specification's rules
+whose key was found. -/
+theorem preRulesC_spec (ih : SSimC mode eager env f) (henv : EnvWF env) {d : Nat}
+    {e e' : Expr} (hwe : Expr.WScoped d e) (hw : Expr.WScoped d e') {cs : List (Option (Nat × Name))} :
+    ∀ (ps : List (Name × Option (Nat × Name) × Option RuleShape)),
+    (∀ p ∈ ps, p.2.2 = ruleShape? env.find? p.1) → ∀ {s₀ : CState}, CSOK mode eager env s₀ →
+    ⦃fun s => s = s₀⦄ preRulesI mode (mkFEnv env) eager f d e e' cs ps
+    ⦃fun o s' => CSOK mode eager env s' ∧
+      Runs (preRules (fueledFns mode eager env) env d e e'
+        ((ps.map fun p => (p.1, p.2.1)).filterMap fun (t, k) =>
+          if cs.contains k then some t else none)) o ∧
+      RuleWS d o; ⊤⦄ := by
+  intro ps
+  induction ps with
   | nil =>
-    intro s₀ hs
-    sym only [conleche_grind, preRules] => vcgen [preRulesI.eq_def] <;> finish
-  | cons t ts iht =>
-    intro s₀ hs
-    sym only [conleche_grind, preRules] =>
-      vcgen [preRulesI.eq_def, preAtC_spec ih henv t e e', iht] <;> finish
+    intro _ s₀ hs
+    sym only [conleche_grind, preRules, List.map_nil, List.filterMap_nil] =>
+      vcgen [preRulesI.eq_def] <;> finish
+  | cons p ps iht =>
+    intro hps s₀ hs
+    obtain ⟨t, k, sh⟩ := p
+    have hsh : sh = ruleShape? env.find? t := hps _ (List.mem_cons_self ..)
+    subst hsh
+    have htl : ∀ p ∈ ps, p.2.2 = ruleShape? env.find? p.1 :=
+      fun p hp => hps p (List.mem_cons_of_mem _ hp)
+    rw [List.map_cons, List.filterMap_cons]
+    by_cases hc : cs.contains k = true
+    · simp only [hc, ↓reduceIte]
+      sym only [conleche_grind, preRules] =>
+        vcgen [preRulesI.eq_def, preAtC_spec ih henv t e e', iht htl] <;> finish
+    · simp only [hc, Bool.false_eq_true, ↓reduceIte]
+      sym only [conleche_grind] => vcgen [preRulesI.eq_def, iht htl] <;> finish
 
 /-- The test before unfolding simulates its specification; the cached twin counts a firing
 against the declaration's budget. -/
@@ -1171,12 +1206,17 @@ theorem preFireC_spec (ih : SSimC mode eager env f) (henv : EnvWF env) {d : Nat}
         sym only [conleche_grind] =>
           vcgen [preKeysM_spec (mode := mode) (eager := eager) (env := env)] <;> finish
       | cons t ts =>
-        have hk : preKeysOf env.find? env.rulesFor c =
-            ((t :: ts).zip ((t :: ts).map (ruleKey env.find? env.rulesFor c)),
-              ((t :: ts).map (ruleKey env.find? env.rulesFor c)).eraseDups) := by
+        have hk : (preKeysOf env.find? env.rulesFor c).2 =
+            ((t :: ts).map (ruleKey env.find? env.rulesFor c)).eraseDups := by
           simp only [preKeysOf, hpr]
+        have hsh := preKeysOf_shapes env.find? env.rulesFor c
+        have hkz : (preKeysOf env.find? env.rulesFor c).1.map (fun p => (p.1, p.2.1)) =
+            (t :: ts).zip ((t :: ts).map (ruleKey env.find? env.rulesFor c)) := by
+          rw [preKeysOf_keys, hpr]
+        have hne : (preKeysOf env.find? env.rulesFor c).1 ≠ [] := by
+          simp only [preKeysOf, hpr, ne_eq, List.map_cons, reduceCtorEq, not_false_eq_true]
         dsimp only
-        sym only [conleche_grind, CSOK.tickRule, List.map_cons, List.zip_cons_cons] =>
+        sym only [conleche_grind, CSOK.tickRule] =>
           vcgen [preKeysM_spec (mode := mode) (eager := eager) (env := env), keyScanC_spec ih,
             preRulesC_spec ih henv hw, tickRuleI] <;> finish
     · simp only [hu, Bool.false_eq_true, ↓reduceIte]

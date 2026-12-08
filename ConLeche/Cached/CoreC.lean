@@ -55,11 +55,6 @@ def unfoldDefinitionI (fe : FEnv) (e : Expr) : CheckCM (Option Expr) := do
     | _ => pure none
   | _ => pure none
 
-/-- The number of arguments of a spine. -/
-def appCount : Expr → Nat
-  | .app f _ => appCount f + 1
-  | _ => 0
-
 /-- Twin of `ruleBindSyn` with the slots in an array, set in place. -/
 def ruleBindSynA (n k : Nat) (sl : Array (Option Expr)) (lv : List (Option Level)) (e : Expr) :
     Option (Array (Option Expr) × List (Option Level)) :=
@@ -84,27 +79,6 @@ def ruleMatchSynA (n : Nat) (lps : List Name) :
   | .const c ls, sl, lv, .const c' ls' =>
     if c = c' then (matchLevels lps lv ls ls').map fun lv => (sl, lv) else none
   | _, _, _, _ => none
-
-/-- **The parts of a marked rule's syntactic match that do not depend on the term**: the stored
-theorem, the number of binders of its statement, its left side and the left side's argument
-count.  The test before unfolding reads them once per rule (`ruleShape?`) instead of at every
-prefix of the spine. -/
-structure RuleShape where
-  cv : ConstantVal
-  n : Nat
-  l₀ : Expr
-  arity : Nat
-
-/-- The shape of the marked rule `t`: none where `t` is no stored theorem or its statement's
-body is no `Eq` spine (`ruleArgsSyn` matches nothing then). -/
-def ruleShape? (find? : Name → Option ConstantInfo) (t : Name) : Option RuleShape :=
-  match find? t with
-  | some (.thmInfo cv) =>
-    let rt := ruleTele cv.type
-    match rt.2 with
-    | .app (.app (.app (.const _ [_]) _) l₀) _ => some ⟨cv, rt.1, l₀, appCount l₀⟩
-    | _ => none
-  | _ => none
 
 /-- Twin of `ruleArgsSyn` at the rule's shape, `m` the term's argument count: a spine whose
 argument count is not the left side's does not match (`ruleMatchSyn` walks both spines in
@@ -1673,14 +1647,18 @@ def preAtI (eager : Bool) (lv : Nat) (depth : Nat) (t : Name) (sh : Option RuleS
   | e, e' => preAttemptI eager lv depth e e' t sh
 termination_by e _ => (lv, 28, 2, 1 + sizeOf e)
 
-/-- Twin of `preRules`: each rule's shape read once (`ruleShape?`), not at every prefix. -/
-def preRulesI (eager : Bool) (lv : Nat) (depth : Nat) (e e' : Expr) :
-    List Name → CheckCM (Option (Name × Expr))
+/-- Twin of `preRules` over the marked rules with their keys and shapes as the memo holds them
+(`preKeysM`): a rule whose key is not among the keys found (`cs`) is passed over. -/
+def preRulesI (eager : Bool) (lv : Nat) (depth : Nat) (e e' : Expr)
+    (cs : List (Option (Nat × Name))) :
+    List (Name × Option (Nat × Name) × Option RuleShape) → CheckCM (Option (Name × Expr))
   | [] => pure none
-  | t :: ts => do
-    match ← preAtI eager lv depth t (ruleShape? fe.find? t) e e' with
-    | some e₂ => pure (some (t, e₂))
-    | none => preRulesI eager lv depth e e' ts
+  | (t, k, sh) :: ts => do
+    if cs.contains k then
+      match ← preAtI eager lv depth t sh e e' with
+      | some e₂ => pure (some (t, e₂))
+      | none => preRulesI eager lv depth e e' cs ts
+    else preRulesI eager lv depth e e' cs ts
 termination_by ts => (lv, 28, 3, ts.length)
 
 /-- Twin of `preFire`: a firing counts against the declaration's budget (`tickRuleI`), at every
@@ -1695,8 +1673,7 @@ def preFireI (eager : Bool) (lv : Nat) (depth : Nat) (e : Expr) : CheckCM (Optio
       | [] => pure none
       | _ => do
         let (cs, args') ← keyScanI eager lv depth ks (Expr.getAppArgs e)
-        match ← preRulesI eager lv depth e (keySpine c us e args')
-            (tks.filterMap fun (t, k) => if cs.contains k then some t else none) with
+        match ← preRulesI eager lv depth e (keySpine c us e args') cs tks with
         | some (t, e₂) => do
           tickRuleI t
           pure (some (t, e₂))

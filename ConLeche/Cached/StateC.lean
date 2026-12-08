@@ -278,6 +278,32 @@ def natResultRefused (maxNatSize : Nat) (op : NatBinOp) (x : Expr) : Bool :=
     | _ => false
   | _ => false
 
+/-- The number of arguments of a spine. -/
+def appCount : Expr → Nat
+  | .app f _ => appCount f + 1
+  | _ => 0
+
+/-- **The parts of a marked rule's syntactic match that do not depend on the term**: the stored
+theorem, the number of binders of its statement, its left side and the left side's argument
+count.  The test before unfolding reads them once per rule (`ruleShape?`) instead of at every
+prefix of the spine. -/
+structure RuleShape where
+  cv : ConstantVal
+  n : Nat
+  l₀ : Expr
+  arity : Nat
+
+/-- The shape of the marked rule `t`: none where `t` is no stored theorem or its statement's
+body is no `Eq` spine (`ruleArgsSyn` matches nothing then). -/
+def ruleShape? (find? : Name → Option ConstantInfo) (t : Name) : Option RuleShape :=
+  match find? t with
+  | some (.thmInfo cv) =>
+    let rt := ruleTele cv.type
+    match rt.2 with
+    | .app (.app (.app (.const _ [_]) _) l₀) _ => some ⟨cv, rt.1, l₀, appCount l₀⟩
+    | _ => none
+  | _ => none
+
 /-- Per-declaration state: the memo caches for the five entry points
 (the plain tower's in their own fields, the eager tower's in
 `eagerMemos`), the lazy caches for
@@ -287,10 +313,12 @@ structure CState where
   constTyAt : Std.HashMap (Name × List Level) Expr := {}
   constValAt : Std.HashMap (Name × List Level) Expr := {}
   ruleBodyAt : Std.HashMap (Name × Name × List Level) Expr := {}
-  /-- **The marked rules of a head with their keys** (`preKeysM`): for the head `c`, the marked
-  rules in firing order paired with their keys, and the keys without repeats, as the test before
-  unfolding reads them (`preKeysOf`).  The rule set is the environment's, so the flush drops it. -/
-  preKeysC : Std.HashMap Name (List (Name × Option (Nat × Name)) × List (Option (Nat × Name))) := {}
+  /-- **The marked rules of a head with their keys and shapes** (`preKeysM`): for the head `c`,
+  the marked rules in firing order with their keys and shapes, and the keys without repeats, as
+  the test before unfolding reads them (`preKeysOf`).  The rule set is the environment's, so the
+  flush drops it. -/
+  preKeysC : Std.HashMap Name
+    (List (Name × Option (Nat × Name) × Option RuleShape) × List (Option (Nat × Name))) := {}
   whnfCoreC : Std.HashMap Expr Expr := {}
   /-- The cheap-projection head normalization's memo (`whnfCore` at
   `cheap_proj`, `whnfCoreBody`): a separate map, since the two modes'
@@ -537,18 +565,19 @@ def ruleBodyAtM (fe : FEnv) (_cI _jI : Name) (c j : Name) (us : List Level) :
       | none => throw (.internal "ruleBodyAtM: no rule for constructor")
     | _ => throw (.internal "ruleBodyAtM: not a stored recursor")
 
-/-- **The marked rules of the head `c` with their keys** (`preFire`'s `preRulesFor` and
-`ruleKey`): each marked rule in firing order with its key, and the keys without repeats. -/
+/-- **The marked rules of the head `c` with their keys and shapes** (`preFire`'s `preRulesFor`,
+`ruleKey`, and `ruleShape?`): each marked rule in firing order with its key and the static parts
+of its match, and the keys without repeats. -/
 def preKeysOf (find? : Name → Option ConstantInfo) (rulesFor : Name → List Name) (c : Name) :
-    List (Name × Option (Nat × Name)) × List (Option (Nat × Name)) :=
+    List (Name × Option (Nat × Name) × Option RuleShape) × List (Option (Nat × Name)) :=
   let ts := preRulesFor rulesFor c
-  let ks := ts.map (ruleKey find? rulesFor c)
-  (ts.zip ks, ks.eraseDups)
+  (ts.map fun t => (t, ruleKey find? rulesFor c t, ruleShape? find? t),
+    (ts.map (ruleKey find? rulesFor c)).eraseDups)
 
 /-- `preKeysOf` through the per-declaration memo: the marked rules of a head and their keys are
 read off the rule table once per declaration, not at every test before unfolding. -/
 def preKeysM (fe : FEnv) (c : Name) :
-    CheckCM (List (Name × Option (Nat × Name)) × List (Option (Nat × Name))) := do
+    CheckCM (List (Name × Option (Nat × Name) × Option RuleShape) × List (Option (Nat × Name))) := do
   let hit? ← modifyGet fun s => (s.preKeysC[c]?, s)
   match hit? with
   | some v => pure v
