@@ -55,11 +55,6 @@ def unfoldDefinitionI (fe : FEnv) (e : Expr) : CheckCM (Option Expr) := do
     | _ => pure none
   | _ => pure none
 
-/-- The number of arguments of a spine. -/
-def appCount : Expr → Nat
-  | .app f _ => appCount f + 1
-  | _ => 0
-
 /-- Twin of `ruleBindSyn` with the slots in an array, set in place. -/
 def ruleBindSynA (n k : Nat) (sl : Array (Option Expr)) (lv : List (Option Level)) (e : Expr) :
     Option (Array (Option Expr) × List (Option Level)) :=
@@ -85,25 +80,21 @@ def ruleMatchSynA (n : Nat) (lps : List Name) :
     if c = c' then (matchLevels lps lv ls ls').map fun lv => (sl, lv) else none
   | _, _, _, _ => none
 
-/-- Twin of `ruleArgsSyn`: a spine whose argument count is not the left side's does not match
-(`ruleMatchSyn` walks both spines in step), so it fails before the walk.  The test before
-unfolding tries a marked rule at every prefix of the spine, and only one prefix has the left
-side's arity.  The statement's telescope is read once and the slots live in an array
+/-- Twin of `ruleArgsSyn` at the rule's shape, `m` the term's argument count: a spine whose
+argument count is not the left side's does not match (`ruleMatchSyn` walks both spines in
+step), so it fails before the walk.  The test before unfolding tries a marked rule at every
+prefix of the spine, and only one prefix has the left side's arity.  The slots live in an array
 (`ruleMatchSynA`). -/
-def ruleArgsSynC (cv : ConstantVal) (e : Expr) : Option (List Expr × List Level) :=
-  let rt := ruleTele cv.type
-  match rt.2 with
-  | .app (.app (.app (.const _ [_]) _) l₀) _ =>
-    if appCount e = appCount l₀ then
-      match ruleMatchSynA rt.1 cv.levelParams l₀ (Array.replicate rt.1 none)
-          (List.replicate cv.levelParams.length none) e with
-      | some (sl, lv) =>
-        match sl.toList.mapM id, ruleLevels cv.levelParams lv l₀ with
-        | some args, some us => some (args, us)
-        | _, _ => none
-      | none => none
-    else none
-  | _ => none
+def ruleArgsSynC (sh : RuleShape) (m : Nat) (e : Expr) : Option (List Expr × List Level) :=
+  if m = sh.arity then
+    match ruleMatchSynA sh.n sh.cv.levelParams sh.l₀ (Array.replicate sh.n none)
+        (List.replicate sh.cv.levelParams.length none) e with
+    | some (sl, lv) =>
+      match sl.toList.mapM id, ruleLevels sh.cv.levelParams lv sh.l₀ with
+      | some args, some us => some (args, us)
+      | _, _ => none
+    | none => none
+  else none
 
 /-- **The rule gate after a syntactic match** (`RuleGate` without its subterm conjunct): the
 syntactic match binds every argument to a subterm of the term's application tree
@@ -680,6 +671,46 @@ def headSlotOptR (hT : Option Expr) (args : List Expr) (arg domR : Expr) (accR :
   | some T => headSlotWalkR arg domR accR [] T args
   | none => false
 
+/-- **The head's slots**, read once per firing: each argument of the term with the head's domain
+at its position and the arguments passed before it, as `headSlotWalkR` meets them. -/
+inductive HeadSlots where
+  | nil
+  | cons (a dom : Expr) (acc : List Expr) (rest : HeadSlots)
+
+/-- The positions `headSlotWalkR` visits, in its order. -/
+def headSlotsOf : List Expr → Expr → List Expr → HeadSlots
+  | acc, e, as =>
+    match e with
+    | .forallE dom b =>
+      match as with
+      | [] => .nil
+      | a :: as' => .cons a dom acc (headSlotsOf (a :: acc) b as')
+    | .bvar _ =>
+      match acc with
+      | [] => .nil
+      | _ :: _ => headSlotsOf [] (Expr.instantiateListS e acc 0) as
+    | _ => .nil
+termination_by acc _ as => (as.length, acc.length)
+decreasing_by
+  all_goals first
+    | (apply Prod.Lex.right; simp +arith +decide)
+    | (apply Prod.Lex.left; simp +arith +decide)
+
+/-- The head's slots of a firing (`headSlotOptR`'s walk): none without a head type. -/
+def headSlotsOpt (hT : Option Expr) (args : List Expr) : HeadSlots :=
+  match hT with
+  | some T => headSlotsOf [] T args
+  | none => .nil
+
+/-- `headSlotWalkR` over the head's slots read before (`headSlotIn_eq`). -/
+def headSlotIn (arg domR : Expr) (accR : List Expr) : HeadSlots → Bool
+  | .nil => false
+  | .cons a dom acc rest =>
+    (decide (a = arg) &&
+      ((decide (dom = domR) && exprListEq acc accR) ||
+        decide (Expr.instantiateListS dom acc 0 = Expr.instantiateListS domR accR 0))) ||
+      headSlotIn arg domR accR rest
+
 /- Every read of the mode below is one of the `CheckMode` functions of
 `ConLeche/Kernel/Env.lean`, each a `match` on the enum.  The ι cone
 (`majorToCtorI` → `prepareMajorI` → `iotaRecI`) reads the mode through
@@ -786,36 +817,37 @@ def iotaCertsFullI (eager : Bool) (lv : Nat) (depth : Nat)
   iotaCertsFullIAux eager lv depth ty [] args
 termination_by (lv, 3, 0, 0)
 
-/-- Twin of `ruleCerts`, in the bulk form of `iotaCertsFullIAux`: a head slot (`headSlotOptR`, the
-test against the binder's domain before its substitution) skips the inference and the
-substitution, every other slot is certified at the FULL grade. -/
-def ruleCertsIAux (eager : Bool) (lv : Nat) (depth : Nat) (eargs : List Expr) (hT : Option Expr) :
+/-- Twin of `ruleCerts`, in the bulk form of `iotaCertsFullIAux`: a head slot (`headSlotIn` over
+the head's slots read once per firing, the test against the binder's domain before its
+substitution) skips the inference and the substitution, every other slot is certified at the
+FULL grade. -/
+def ruleCertsIAux (eager : Bool) (lv : Nat) (depth : Nat) (hv : HeadSlots) :
     Expr → List Expr → List Expr → CheckCM Bool
   | _, _, [] => pure true
   | ty, acc, arg :: rest => do
     match ty with
     | .forallE dom body => do
-        if headSlotOptR hT eargs arg dom acc then
-          ruleCertsIAux eager lv depth eargs hT body (arg :: acc) rest
+        if headSlotIn arg dom acc hv then
+          ruleCertsIAux eager lv depth hv body (arg :: acc) rest
         else
           let dom' ← pure (Expr.instantiateListS dom acc 0)
           let ta ← inferI eager lv false depth arg
           if ← defeqI eager lv depth ta dom' then
-            ruleCertsIAux eager lv depth eargs hT body (arg :: acc) rest
+            ruleCertsIAux eager lv depth hv body (arg :: acc) rest
           else pure false
     | .bvar _ =>
       match acc with
       | [] => pure false
       | _ :: _ => do
         let ty' ← instListM ty acc
-        ruleCertsIAux eager lv depth eargs hT ty' [] (arg :: rest)
+        ruleCertsIAux eager lv depth hv ty' [] (arg :: rest)
     | _ => pure false
 termination_by _ acc args => (lv, 2, 2 * args.length + acc.length, 0)
 
-/-- Twin of `ruleCerts`, at the empty accumulator. -/
+/-- Twin of `ruleCerts`, at the empty accumulator, the head's slots read once (`headSlotsOpt`). -/
 def ruleCertsI (eager : Bool) (lv : Nat) (depth : Nat) (eargs : List Expr) (hT : Option Expr)
     (ty : Expr) (args : List Expr) : CheckCM Bool :=
-  ruleCertsIAux eager lv depth eargs hT ty [] args
+  ruleCertsIAux eager lv depth (headSlotsOpt hT eargs) ty [] args
 termination_by (lv, 3, 0, 0)
 
 /-- Twin of `defEqList`. -/
@@ -1591,38 +1623,42 @@ def rewriteFireSynI (eager : Bool) (lv : Nat) (depth : Nat) (e : Expr) (thm : Na
   | none => pure none
 termination_by (lv, 28, 1, 2)
 
-/-- Twin of `preAttempt`. -/
-def preAttemptI (eager : Bool) (lv : Nat) (depth : Nat) (e e' : Expr) (t : Name) :
-    CheckCM (Option Expr) :=
-  match fe.find? t with
-  | some (.thmInfo cv) =>
-    match ruleArgsSynC cv e' with
-    | some (args, us) => rewriteFireSynI eager lv depth e t cv args us e'
+/-- Twin of `preAttempt` at the rule's shape (`ruleShape?`). -/
+def preAttemptI (eager : Bool) (lv : Nat) (depth : Nat) (e e' : Expr) (t : Name)
+    (sh : Option RuleShape) : CheckCM (Option Expr) :=
+  match sh with
+  | some sh =>
+    match ruleArgsSynC sh (appCount e') e' with
+    | some (args, us) => rewriteFireSynI eager lv depth e t sh.cv args us e'
     | none => pure none
-  | _ => pure none
+  | none => pure none
 termination_by (lv, 28, 2, 0)
 
-/-- Twin of `preAt`. -/
-def preAtI (eager : Bool) (lv : Nat) (depth : Nat) (t : Name) :
+/-- Twin of `preAt`, the rule's shape read once for all prefixes. -/
+def preAtI (eager : Bool) (lv : Nat) (depth : Nat) (t : Name) (sh : Option RuleShape) :
     Expr → Expr → CheckCM (Option Expr)
   | .app f a, .app f' a' => do
-    match ← preAttemptI eager lv depth (.app f a) (.app f' a') t with
+    match ← preAttemptI eager lv depth (.app f a) (.app f' a') t sh with
     | some e₂ => pure (some e₂)
     | none =>
-      match ← preAtI eager lv depth t f f' with
+      match ← preAtI eager lv depth t sh f f' with
       | some f₂ => pure (some (.app f₂ a))
       | none => pure none
-  | e, e' => preAttemptI eager lv depth e e' t
+  | e, e' => preAttemptI eager lv depth e e' t sh
 termination_by e _ => (lv, 28, 2, 1 + sizeOf e)
 
-/-- Twin of `preRules`. -/
-def preRulesI (eager : Bool) (lv : Nat) (depth : Nat) (e e' : Expr) :
-    List Name → CheckCM (Option (Name × Expr))
+/-- Twin of `preRules` over the marked rules with their keys and shapes as the memo holds them
+(`preKeysM`): a rule whose key is not among the keys found (`cs`) is passed over. -/
+def preRulesI (eager : Bool) (lv : Nat) (depth : Nat) (e e' : Expr)
+    (cs : List (Option (Nat × Name))) :
+    List (Name × Option (Nat × Name) × Option RuleShape) → CheckCM (Option (Name × Expr))
   | [] => pure none
-  | t :: ts => do
-    match ← preAtI eager lv depth t e e' with
-    | some e₂ => pure (some (t, e₂))
-    | none => preRulesI eager lv depth e e' ts
+  | (t, k, sh) :: ts => do
+    if cs.contains k then
+      match ← preAtI eager lv depth t sh e e' with
+      | some e₂ => pure (some (t, e₂))
+      | none => preRulesI eager lv depth e e' cs ts
+    else preRulesI eager lv depth e e' cs ts
 termination_by ts => (lv, 28, 3, ts.length)
 
 /-- Twin of `preFire`: a firing counts against the declaration's budget (`tickRuleI`), at every
@@ -1637,8 +1673,7 @@ def preFireI (eager : Bool) (lv : Nat) (depth : Nat) (e : Expr) : CheckCM (Optio
       | [] => pure none
       | _ => do
         let (cs, args') ← keyScanI eager lv depth ks (Expr.getAppArgs e)
-        match ← preRulesI eager lv depth e (keySpine c us e args')
-            (tks.filterMap fun (t, k) => if cs.contains k then some t else none) with
+        match ← preRulesI eager lv depth e (keySpine c us e args') cs tks with
         | some (t, e₂) => do
           tickRuleI t
           pure (some (t, e₂))

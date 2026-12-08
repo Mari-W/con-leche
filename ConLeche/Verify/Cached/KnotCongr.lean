@@ -283,16 +283,16 @@ theorem iotaCertsFullI_congr (hfe : fe₁.find? = fe₂.find?) (h : SlotsEq mode
 
 /-- `ruleCertsIAux` only threads `fe` (`iotaCertsFullIAux_congr`). -/
 theorem ruleCertsIAux_congr (_hfe : fe₁.find? = fe₂.find?) (h : SlotsEq mode fe₁ fe₂ lv)
-    (depth : Nat) (eargs : List Expr) (hT : Option Expr) :
+    (depth : Nat) (hv : HeadSlots) :
     ∀ (args : List Expr) (ty : Expr) (acc : List Expr),
-    ruleCertsIAux mode fe₁ eager lv depth eargs hT ty acc args =
-      ruleCertsIAux mode fe₂ eager lv depth eargs hT ty acc args := by
+    ruleCertsIAux mode fe₁ eager lv depth hv ty acc args =
+      ruleCertsIAux mode fe₂ eager lv depth hv ty acc args := by
   intro args
   induction args with
   | nil => intro ty acc; rw [ruleCertsIAux.eq_def, ruleCertsIAux.eq_def]
   | cons arg rest ih =>
-    have h₀ : ∀ ty, ruleCertsIAux mode fe₁ eager lv depth eargs hT ty [] (arg :: rest) =
-        ruleCertsIAux mode fe₂ eager lv depth eargs hT ty [] (arg :: rest) := by
+    have h₀ : ∀ ty, ruleCertsIAux mode fe₁ eager lv depth hv ty [] (arg :: rest) =
+        ruleCertsIAux mode fe₂ eager lv depth hv ty [] (arg :: rest) := by
       intro ty
       rw [ruleCertsIAux.eq_def, ruleCertsIAux.eq_def]
       cases ty <;> simp only [h, ih]
@@ -304,7 +304,7 @@ theorem ruleCertsIAux_congr (_hfe : fe₁.find? = fe₂.find?) (h : SlotsEq mode
 theorem ruleCertsI_congr (hfe : fe₁.find? = fe₂.find?) (h : SlotsEq mode fe₁ fe₂ lv) :
     ruleCertsI mode fe₁ eager lv = ruleCertsI mode fe₂ eager lv := by
   funext depth eargs hT ty args; rw [ruleCertsI.eq_def, ruleCertsI.eq_def]
-  exact ruleCertsIAux_congr hfe h depth eargs hT args ty []
+  exact ruleCertsIAux_congr hfe h depth (headSlotsOpt hT eargs) args ty []
 
 /-- `defEqListI` only threads `fe`. -/
 theorem defEqListI_congr (_hfe : fe₁.find? = fe₂.find?) (h : SlotsEq mode fe₁ fe₂ lv) :
@@ -644,13 +644,13 @@ theorem rewriteFireSynI_congr (hfe : fe₁.find? = fe₂.find?) (h : SlotsEq mod
 /-- `preAttemptI` reads `fe` only through `find?`. -/
 theorem preAttemptI_congr (hfe : fe₁.find? = fe₂.find?) (h : SlotsEq mode fe₁ fe₂ lv) :
     preAttemptI mode fe₁ eager lv = preAttemptI mode fe₂ eager lv := by
-  funext depth e e' t; rw [preAttemptI.eq_def, preAttemptI.eq_def]
-  simp only [hfe, rewriteFireSynI_congr hfe h]
+  funext depth e e' t sh; rw [preAttemptI.eq_def, preAttemptI.eq_def]
+  simp only [rewriteFireSynI_congr hfe h]
 
 /-- `preAtI` reads `fe` only through `find?`. -/
 theorem preAtI_congr (hfe : fe₁.find? = fe₂.find?) (h : SlotsEq mode fe₁ fe₂ lv) :
     preAtI mode fe₁ eager lv = preAtI mode fe₂ eager lv := by
-  funext depth t e
+  funext depth t sh e
   induction e with
   | app f a ihf _ =>
     funext e'; rw [preAtI.eq_def, preAtI.eq_def]
@@ -660,10 +660,11 @@ theorem preAtI_congr (hfe : fe₁.find? = fe₂.find?) (h : SlotsEq mode fe₁ f
 /-- `preRulesI` reads `fe` only through `find?`. -/
 theorem preRulesI_congr (hfe : fe₁.find? = fe₂.find?) (h : SlotsEq mode fe₁ fe₂ lv) :
     preRulesI mode fe₁ eager lv = preRulesI mode fe₂ eager lv := by
-  funext depth e e' ts
+  funext depth e e' cs ts
   induction ts with
   | nil => rw [preRulesI.eq_def, preRulesI.eq_def]
-  | cons t ts ih =>
+  | cons p ts ih =>
+    obtain ⟨t, k, sh⟩ := p
     rw [preRulesI.eq_def, preRulesI.eq_def]
     simp only [preAtI_congr hfe h, ih]
 

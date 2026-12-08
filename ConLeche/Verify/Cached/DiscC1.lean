@@ -427,6 +427,40 @@ decreasing_by
     | (apply Prod.Lex.right; simp +arith +decide)
     | (apply Prod.Lex.left; simp +arith +decide)
 
+/-- The walk over the head's slots read before is the walk over the telescope. -/
+theorem headSlotIn_eq (arg domR : Expr) (accR : List Expr) : ∀ (as acc : List Expr) (e : Expr),
+    headSlotIn arg domR accR (headSlotsOf acc e as) = headSlotWalkR arg domR accR acc e as
+  | as, acc, e => by
+    cases e with
+    | forallE dom b =>
+      cases as with
+      | nil => rw [headSlotsOf.eq_def, headSlotWalkR.eq_def]; rfl
+      | cons a as' =>
+        rw [headSlotsOf.eq_def, headSlotWalkR.eq_def]
+        dsimp only
+        rw [headSlotIn, headSlotIn_eq arg domR accR as' (a :: acc) b]
+    | bvar i =>
+      cases acc with
+      | nil => rw [headSlotsOf.eq_def, headSlotWalkR.eq_def]; rfl
+      | cons a' acc' =>
+        rw [headSlotsOf.eq_def, headSlotWalkR.eq_def]
+        dsimp only
+        exact headSlotIn_eq arg domR accR as [] _
+    | _ => rw [headSlotsOf.eq_def, headSlotWalkR.eq_def]; rfl
+termination_by as acc => (as.length, acc.length)
+decreasing_by
+  all_goals first
+    | (apply Prod.Lex.right; simp +arith +decide)
+    | (apply Prod.Lex.left; simp +arith +decide)
+
+/-- The head-slot test over the head's slots of a firing. -/
+theorem headSlotIn_opt (hT : Option Expr) (args : List Expr) (arg domR : Expr)
+    (accR : List Expr) :
+    headSlotIn arg domR accR (headSlotsOpt hT args) = headSlotOptR hT args arg domR accR := by
+  cases hT with
+  | none => rfl
+  | some T => simp only [headSlotsOpt, headSlotOptR, headSlotIn_eq]
+
 /-- The head-slot test at the rule's domain before its substitution. -/
 theorem headSlotOptR_eq (hT : Option Expr) (args : List Expr) (arg domR : Expr)
     (accR : List Expr) :
@@ -494,7 +528,7 @@ theorem ruleCertsCAux_spec (ih : SSimC mode eager env f) {d : Nat} {eargs : List
     ∀ {args : List Expr} {ty : Expr} {acc : List Expr} {s₀ : CState},
       CSOK mode eager env s₀ → Expr.WScoped d (ty.instantiateList acc) → AllWS d args →
       ⦃fun s => s = s₀⦄
-        ruleCertsIAux mode (mkFEnv env) eager f d eargs hT ty acc args
+        ruleCertsIAux mode (mkFEnv env) eager f d (headSlotsOpt hT eargs) ty acc args
       ⦃fun v s' => CSOK mode eager env s' ∧
           Runs (ruleCerts (fueledFns mode eager env) env d eargs hT (ty.instantiateList acc) args)
             v; ⊤⦄
@@ -503,12 +537,12 @@ theorem ruleCertsCAux_spec (ih : SSimC mode eager env f) {d : Nat} {eargs : List
       vcgen [ruleCertsIAux.eq_1] <;> finish
   | _ :: as, _, [], _, _, _, _ => by
     sym only [conleche_grind, ruleCerts_instList_cons, Expr.instantiateListS_spec,
-        headSlotOptR_eq, headSlotOptC_eq] =>
+        headSlotIn_opt, headSlotOptR_eq, headSlotOptC_eq] =>
       vcgen [ruleCertsIAux.eq_def, ih.infer_spec, ih.defeq_spec,
         ruleCertsCAux_spec ih (args := as)] <;> finish
   | a :: as, _, _ :: _, _, hs, _, _ => by
     sym only [conleche_grind, ruleCerts_instList_cons, Expr.instantiateList_nil,
-        Expr.instantiateListS_spec, headSlotOptR_eq, headSlotOptC_eq] =>
+        Expr.instantiateListS_spec, headSlotIn_opt, headSlotOptR_eq, headSlotOptC_eq] =>
       vcgen [ruleCertsIAux.eq_def, instListM_spec hs, ih.infer_spec, ih.defeq_spec,
         ruleCertsCAux_spec ih (args := as),
         ruleCertsCAux_spec ih (args := a :: as) (acc := [])] <;> finish

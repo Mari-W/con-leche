@@ -370,7 +370,7 @@ theorem CSOK.constTy_insert {s : CState} {n : Name} {us : List Level} {ci : Cons
       (i := (n, us)) (fun k v => hs.constTy k.1 k.2 v) ⟨ci, hfind, RelC.refl _⟩ (n', us') }
 
 theorem CSOK.preKeys_hit {s : CState} {c : Name}
-    {v : List (Name × Option (Nat × Name)) × List (Option (Nat × Name))}
+    {v : List (Name × Option (Nat × Name) × Option RuleShape) × List (Option (Nat × Name))}
     (hs : CSOK mode eager env s) (hl : s.preKeysC[c]? = some v) :
     v = preKeysOf env.find? env.rulesFor c :=
   hs.preKeys c v hl
