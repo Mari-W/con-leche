@@ -116756,3 +116756,42 @@ parts without a model change are the static parts of the match, which read the s
 every attempt (its telescope, the left side's arity, the check that every level parameter is
 bound), and the head-slot walk, which walks the head's telescope once per slot instead of once
 per firing.
+
+## The static parts of a firing, read once (2026-12-08, e11-static)
+
+**The test before unfolding reads each marked rule's statement once per declaration, and a
+firing walks the head's telescope once.** Every attempt at gate-walk `f361645fc` looked the rule
+up (`fe.find?`), took its statement's telescope (`ruleTele`) and counted the left side's
+arguments, and the certificate loop walked the head's telescope once per slot of the rule. On
+`E8Rel3` every attempt fires, so these parts cost once per firing. The cached twins change in
+three steps. The spec checker, the model and the axioms are unchanged, and no proof has a sorry.
+
+- `RuleShape` (`Cached/StateC.lean`) holds the stored theorem, the number of binders, the left
+  side and its argument count, as `ruleShape?` reads them off the statement. `ruleArgsSynC`
+  matches at a shape, and `preAttemptI`, `preAtI` take the shape where they took the name.
+  `ruleShape?_some` and `ruleShape?_none` (`Verify/Cached/DiscC4.lean`) equate the match at the
+  shape with `ruleArgsSyn`. Reading the shape once per rule and test (in `preRulesI`) measured
+  394.8 G against 392.2 G, because the test tries a rule about once per firing.
+- `HeadSlots` (`Cached/CoreC.lean`) lists each argument of the term with the head's domain at its
+  position and the arguments before it, read once per firing (`headSlotsOpt` in `ruleCertsI`).
+  `ruleCertsIAux` scans that list (`headSlotIn`) where it walked the telescope.
+  `headSlotIn_eq` and `headSlotIn_opt` (`Verify/Cached/DiscC1.lean`) equate the scan with
+  `headSlotWalkR`. 394.8 G to 390.5 G.
+- The memo of marked rules (`preKeysOf`, `preKeysM`) holds each rule's shape with its key, and
+  `preRulesI` tests the key itself. A firing then reads no statement and does no lookup by name.
+  `preKeysOf_shapes` and `preKeysOf_keys` relate the memo to `ruleShape?` and to the
+  specification's list, and `preRulesC_spec` holds for any list whose shapes are `ruleShape?`'s.
+  390.5 G to 378.7 G.
+
+Cost on `TypeE.CertificateData.E8Rel3` with `rules-max.txt` (the export of the 2026-11-22 record,
+`--jobs=1`, desktop AMD at load 30 to 36), with the stripped run beside.
+
+| step | with rules | stripped |
+|---|---:|---:|
+| gate-walk `f361645fc` | 392.2 G | 292.2 G |
+| shape once per rule and test `2221784cc` | 394.8 G | 292.2 G |
+| head's slots once per firing `d8cdad308` | 390.5 G | 292.2 G |
+| shapes in the memo of marked rules `743d4eb7b` | 378.7 G | 292.2 G |
+
+A firing costs 10.6 K instructions on top of the reductions it replaces, from 12.2 K. The fixture
+`rewrite_rule_priority_loop` takes 384.5 G against 382.4 G at gate-walk.
