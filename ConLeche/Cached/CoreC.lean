@@ -119,7 +119,7 @@ argument it stands for, and only a leaf of another kind is substituted, so a com
 instance of the left side. -/
 def levelFormEqInst (vs : List Expr) : Expr → Expr → Bool
   | .app f a, .app pf pa => levelFormEqInst vs f pf && levelFormEqInst vs a pa
-  | .const c ls, .const c' ls' => decide (c = c') && Level.formsEq ls ls'
+  | .const c ls, .const c' ls' => decide (c = c') && (decide (ls = ls') || Level.formsEq ls ls')
   | e, .bvar k =>
     match vs[k]? with
     | some v =>
@@ -159,6 +159,12 @@ decreasing_by
   all_goals first
     | (apply Prod.Lex.right; simp +arith +decide)
     | (apply Prod.Lex.left; simp +arith +decide)
+
+/-- **The right side after the whole gate** (`rewriteFireI`): `RuleGate`'s subterm walk, then
+`ruleRhsSynAcc` (`ruleRhsI_eq`). -/
+def ruleRhsI (cv : ConstantVal) (us : List Level) (args : List Expr) (e₁ T : Expr) :
+    Option Expr :=
+  if ∀ x ∈ args, x ∈ appSubterms e₁ then ruleRhsSynAcc cv us e₁ [] T args else none
 
 /-- Twin of `litToCtorIfNat`. -/
 def litToCtorIfNatI (fe : FEnv) (e : Expr) : CheckCM Expr := do
@@ -628,6 +634,45 @@ def headSlotOptC (hT : Option Expr) (args : List Expr) (arg ty : Expr) : Bool :=
   | some T => headSlotWalk arg ty [] T args
   | none => false
 
+/-- Equality of two lists of terms, each pair compared by `Expr`'s decision (pointers first),
+without the generic list instance's closure call per element (`exprListEq_eq`). -/
+def exprListEq : List Expr → List Expr → Bool
+  | [], [] => true
+  | a :: as, b :: bs => decide (a = b) && exprListEq as bs
+  | _, _ => false
+
+/-- **The head-slot walk against the rule's domain before its substitution**: `headSlotWalk` at
+`instantiateListS domR accR 0` (`headSlotWalkR_eq`), where a head domain that is `domR` itself
+under the same accumulator is the same instance and is not substituted. -/
+def headSlotWalkR (arg domR : Expr) (accR : List Expr) : List Expr → Expr → List Expr → Bool
+  | acc, e, as =>
+    match e with
+    | .forallE dom b =>
+      match as with
+      | [] => false
+      | a :: as' =>
+        (decide (a = arg) &&
+          ((decide (dom = domR) && exprListEq acc accR) ||
+            decide (Expr.instantiateListS dom acc 0 = Expr.instantiateListS domR accR 0))) ||
+          headSlotWalkR arg domR accR (a :: acc) b as'
+    | .bvar _ =>
+      match acc with
+      | [] => false
+      | _ :: _ => headSlotWalkR arg domR accR [] (Expr.instantiateListS e acc 0) as
+    | _ => false
+termination_by acc _ as => (as.length, acc.length)
+decreasing_by
+  all_goals first
+    | (apply Prod.Lex.right; simp +arith +decide)
+    | (apply Prod.Lex.left; simp +arith +decide)
+
+/-- `headSlotOptC` at the rule's domain before its substitution (`headSlotOptR_eq`). -/
+def headSlotOptR (hT : Option Expr) (args : List Expr) (arg domR : Expr) (accR : List Expr) :
+    Bool :=
+  match hT with
+  | some T => headSlotWalkR arg domR accR [] T args
+  | none => false
+
 /- Every read of the mode below is one of the `CheckMode` functions of
 `ConLeche/Kernel/Env.lean`, each a `match` on the enum.  The ι cone
 (`majorToCtorI` → `prepareMajorI` → `iotaRecI`) reads the mode through
@@ -734,18 +779,19 @@ def iotaCertsFullI (eager : Bool) (lv : Nat) (depth : Nat)
   iotaCertsFullIAux eager lv depth ty [] args
 termination_by (lv, 3, 0, 0)
 
-/-- Twin of `ruleCerts`, in the bulk form of `iotaCertsFullIAux`: a head slot (`headSlotOptC`)
-skips the inference, every other slot is certified at the FULL grade. -/
+/-- Twin of `ruleCerts`, in the bulk form of `iotaCertsFullIAux`: a head slot (`headSlotOptR`, the
+test against the binder's domain before its substitution) skips the inference and the
+substitution, every other slot is certified at the FULL grade. -/
 def ruleCertsIAux (eager : Bool) (lv : Nat) (depth : Nat) (eargs : List Expr) (hT : Option Expr) :
     Expr → List Expr → List Expr → CheckCM Bool
   | _, _, [] => pure true
   | ty, acc, arg :: rest => do
     match ty with
     | .forallE dom body => do
-        let dom' ← pure (Expr.instantiateListS dom acc 0)
-        if headSlotOptC hT eargs arg dom' then
+        if headSlotOptR hT eargs arg dom acc then
           ruleCertsIAux eager lv depth eargs hT body (arg :: acc) rest
         else
+          let dom' ← pure (Expr.instantiateListS dom acc 0)
           let ta ← inferI eager lv false depth arg
           if ← defeqI eager lv depth ta dom' then
             ruleCertsIAux eager lv depth eargs hT body (arg :: acc) rest
@@ -1406,17 +1452,16 @@ def ruleArgsI (eager : Bool) (lv : Nat) (depth : Nat) (cv : ConstantVal) (e : Ex
 termination_by (lv, 28, 1, 0)
 
 /-- Twin of `rewriteFire`: the theorem's type at the levels through the per-declaration memo
-(`constTyAtM`), its residual by `piResidualM`, every check the specification's. -/
+(`constTyAtM`), the gate with the left side compared without its instance (`ruleRhsI`), every
+check the specification's. -/
 def rewriteFireI (eager : Bool) (lv : Nat) (depth : Nat) (e : Expr) (thm : Name) (cv : ConstantVal)
     (args : List Expr) (us : List Level) (e₁ : Expr) : CheckCM (Option Expr) := do
   let T ← constTyAtM fe thm thm us
-  match (← piResidualM T args).bind eqSpine? with
-  | some (eqn, _, _, l, rhs) =>
-    if RuleGate cv us args e₁ eqn l rhs then
-      let hT ← headTypeOfM fe e
-      if ← ruleCertsI eager lv depth e.getAppArgs hT T args then
-        pure (some rhs)
-      else pure none
+  match ruleRhsI cv us args e₁ T with
+  | some rhs =>
+    let hT ← headTypeOfM fe e
+    if ← ruleCertsI eager lv depth e.getAppArgs hT T args then
+      pure (some rhs)
     else pure none
   | none => pure none
 termination_by (lv, 28, 1, 1)
