@@ -116697,3 +116697,62 @@ the match 15 G and the key test 8 G. A larger cut needs either a model change th
 certificate at nested positions (the arguments of a constructor application at a head position,
 by the same inversion as `CertsR.head` one level down) or a gate that compares the left side with
 the term without instantiating it.
+
+## The gate without the left side's instance (2026-12-08, gate-noinst)
+
+**A firing compares the rule's left side with the term before substituting it, and substitutes
+only the right side.** The cached firings (`rewriteFireSynI`, `rewriteFireI`) took the residual of
+the statement at the arguments (`piResidualAcc`), which substitutes `A`, the left side and the
+right side, and then compared the instance of the left side with the matched view
+(`Expr.levelFormEq`). `ruleRhsSynAcc` (`Cached/CoreC.lean`) walks the telescope as
+`piResidualAcc` does, reads the `Eq` spine before the substitution, compares the left side with
+the term by `levelFormEqInst` and substitutes the right side only when the gate holds.
+`levelFormEqInst` compares applications and constants node by node, a variable of the left side
+with the closed argument it stands for, and substitutes only a leaf of another kind. A body that
+is no `Eq` spine before the substitution (a variable that becomes one) takes the old route. The
+equations are `levelFormEqInst_eq`, `ruleRhsSynAcc_eq`, `ruleRhsSynAcc_nil_eq` and `ruleRhsI_eq`
+(`Verify/Cached/DiscC4.lean`), and the simulation proofs `rewriteFireSynC_spec` and
+`rewriteFireC_spec` keep their statements. The spec checker, `Red.rewrite` and the model are
+unchanged.
+
+Three more cuts in the same twins, each with an equation to the old form.
+
+- The head-slot test compares the head's domain with the binder's domain before the substitution
+  (`headSlotWalkR`, `headSlotOptR_eq` in `Verify/Cached/DiscC1.lean`). Where both are the same
+  term under the same arguments they have the same instance, so neither is substituted.
+  `ruleCertsIAux` substitutes a binder's domain only for a slot it certifies.
+- Two lists of terms or of levels are compared by `exprListEq` and `levelListEq` instead of the
+  generic list instance, whose closure call per element cost more than the comparison
+  (`exprListEq_eq`, `levelListEq_eq`). This applies to the head-slot test, the constants of the
+  gate and `keySpine`.
+- Equal constant levels skip their official forms in the gate.
+
+Cost on `TypeE.CertificateData.E8Rel3` with `rules-max.txt` (the export of the 2026-11-22 record,
+`--jobs=1`, desktop AMD at load 25 to 32), the stripped run without its `rewrite` lines beside.
+
+| step | with rules | stripped |
+|---|---:|---:|
+| gate-walk `32bda142a` | 425.8 G | 292.2 G |
+| gate without the instance `8965adbf1` | 430.5 G | 292.2 G |
+| a variable against its closed argument `501addd2d` | 412.5 G | 292.2 G |
+| head slots before the substitution `974df8b8d` | 405.4 G | 292.2 G |
+| levels without the generic list instance `4acf408a2` | 398.0 G | |
+| `keySpine` the same `a5556eb87` | 392.2 G | 292.3 G |
+
+The first version substituted a variable leaf through `instantiateListS`, which built an array
+from the argument list at every leaf, and cost 4.7 G more than gate-walk. A firing now costs
+12.2 K instructions on top of the reductions it replaces, from 16.3 K. The fixture
+`rewrite_rule_priority_loop`, whose rules fire when stuck, takes 382.4 G against 401.5 G.
+
+Where the rest goes. A flat profile (`cycles:u`) of the final binary has 69 G cycles more with the
+rules than without. The match before the firing (`ruleMatchSynA`, `ruleArgsSynC` with
+`ruleTele`, `appCount`, the slot array and its list, `matchLevels` and `ruleLevels`) takes about
+19 G, the certificates (the head-slot walk, `ruleCertsIAux`, the domains of certified slots, their
+inference and comparison) about 17 G, the gate (`levelFormEqInst`, `ruleRhsSynAcc`, the argument
+lookups) about 12 G and the key test about 5 G, with the allocator spread over all of them. The
+inference and comparison at the two nested slots of `foldr_cons` hit their memos, and `inferI`,
+`defeqI` and the memo lookups take 3.8 G, so dropping the certificate at nested positions is not the large step left. The largest
+parts without a model change are the static parts of the match, which read the same statement at
+every attempt (its telescope, the left side's arity, the check that every level parameter is
+bound), and the head-slot walk, which walks the head's telescope once per slot instead of once
+per firing.

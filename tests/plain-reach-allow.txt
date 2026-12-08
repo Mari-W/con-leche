@@ -341,7 +341,6 @@ ConLeche.FEnv.noRulesForFast
 ConLeche.FEnv.rulesFor
 ConLeche.eqSpine?
 ConLeche.instDecidableMemAppSubterms
-ConLeche.instDecidableRuleGate
 ConLeche.matchLevel
 ConLeche.matchLevels
 ConLeche.memAppAll

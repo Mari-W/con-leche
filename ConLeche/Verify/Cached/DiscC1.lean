@@ -383,6 +383,57 @@ theorem headSlotOptC_eq : headSlotOptC = headSlotOpt := by
   | some T =>
     simp only [headSlotOptC, headSlotOpt, headSlot, headSlotWalk_eq, ← teleDomAtC_eq, teleDomAtC]
 
+theorem exprListEq_eq : ∀ (xs ys : List Expr), exprListEq xs ys = decide (xs = ys)
+  | [], [] => rfl
+  | [], _ :: _ => rfl
+  | _ :: _, [] => rfl
+  | a :: as, b :: bs => by
+    simp only [exprListEq, exprListEq_eq as bs, List.cons.injEq, Bool.decide_and]
+
+/-- The walk against the rule's domain before its substitution is the walk against its instance:
+a head domain that is the rule's domain under the same accumulator has the same instance. -/
+theorem headSlotWalkR_eq (arg domR : Expr) (accR : List Expr) : ∀ (as acc : List Expr) (e : Expr),
+    headSlotWalkR arg domR accR acc e as =
+      headSlotWalk arg (Expr.instantiateListS domR accR 0) acc e as
+  | as, acc, e => by
+    cases e with
+    | forallE dom b =>
+      cases as with
+      | nil => rw [headSlotWalkR.eq_def, headSlotWalk.eq_def]
+      | cons a as' =>
+        rw [headSlotWalkR.eq_def, headSlotWalk.eq_def]
+        dsimp only
+        rw [headSlotWalkR_eq arg domR accR as' (a :: acc) b, exprListEq_eq]
+        have key : ((decide (dom = domR) && decide (acc = accR)) ||
+            decide (Expr.instantiateListS dom acc 0 = Expr.instantiateListS domR accR 0)) =
+            decide (Expr.instantiateListS dom acc 0 = Expr.instantiateListS domR accR 0) := by
+          by_cases h1 : dom = domR
+          · by_cases h2 : acc = accR
+            · subst h1; subst h2; simp
+            · simp [h2]
+          · simp [h1]
+        rw [key]
+    | bvar i =>
+      cases acc with
+      | nil => rw [headSlotWalkR.eq_def, headSlotWalk.eq_def]
+      | cons a' acc' =>
+        rw [headSlotWalkR.eq_def, headSlotWalk.eq_def]
+        dsimp only
+        exact headSlotWalkR_eq arg domR accR as [] _
+    | _ => rw [headSlotWalkR.eq_def, headSlotWalk.eq_def]
+termination_by as acc => (as.length, acc.length)
+decreasing_by
+  all_goals first
+    | (apply Prod.Lex.right; simp +arith +decide)
+    | (apply Prod.Lex.left; simp +arith +decide)
+
+/-- The head-slot test at the rule's domain before its substitution. -/
+theorem headSlotOptR_eq (hT : Option Expr) (args : List Expr) (arg domR : Expr)
+    (accR : List Expr) :
+    headSlotOptR hT args arg domR accR =
+      headSlotOptC hT args arg (Expr.instantiateListS domR accR 0) := by
+  cases hT <;> simp only [headSlotOptR, headSlotOptC, headSlotWalkR_eq]
+
 /-- `headTypeOfM` simulates `headTypeOf` (`constTyAtM_spec` at the head). -/
 theorem headTypeOfM_spec :
     ∀ (e : Expr) {s₀ : CState}, CSOK mode eager env s₀ →
@@ -452,12 +503,12 @@ theorem ruleCertsCAux_spec (ih : SSimC mode eager env f) {d : Nat} {eargs : List
       vcgen [ruleCertsIAux.eq_1] <;> finish
   | _ :: as, _, [], _, _, _, _ => by
     sym only [conleche_grind, ruleCerts_instList_cons, Expr.instantiateListS_spec,
-        headSlotOptC_eq] =>
+        headSlotOptR_eq, headSlotOptC_eq] =>
       vcgen [ruleCertsIAux.eq_def, ih.infer_spec, ih.defeq_spec,
         ruleCertsCAux_spec ih (args := as)] <;> finish
   | a :: as, _, _ :: _, _, hs, _, _ => by
     sym only [conleche_grind, ruleCerts_instList_cons, Expr.instantiateList_nil,
-        Expr.instantiateListS_spec, headSlotOptC_eq] =>
+        Expr.instantiateListS_spec, headSlotOptR_eq, headSlotOptC_eq] =>
       vcgen [ruleCertsIAux.eq_def, instListM_spec hs, ih.infer_spec, ih.defeq_spec,
         ruleCertsCAux_spec ih (args := as),
         ruleCertsCAux_spec ih (args := a :: as) (acc := [])] <;> finish
